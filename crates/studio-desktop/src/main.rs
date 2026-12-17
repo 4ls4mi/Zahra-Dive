@@ -20,6 +20,7 @@ mod theme;
 mod tray;
 mod ui;
 mod update;
+mod winctl;
 mod voice;
 
 use chat::{Item, NoteKind, Tab};

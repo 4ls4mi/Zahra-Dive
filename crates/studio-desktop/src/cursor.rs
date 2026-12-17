@@ -26,6 +26,9 @@ pub enum Cmd {
     Look,
     /// DeskDive was told to stop: the cursor leaves
     Hide,
+    /// a window is moved or resized: grab here, pull to there while its frame glides from one
+    /// place to the other (screen pixels). `kind`: "resize", "move" or "button".
+    Window { grab: (f32, f32), release: (f32, f32), from: [i32; 4], to: [i32; 4], kind: &'static str, secs: f32 },
 }
 
 pub struct Cursor {
@@ -54,6 +57,8 @@ enum Do {
     Pen,
     /// press here, then pull to the second point
     Drag { to: (f32, f32) },
+    /// grab a window's corner or title bar and pull it along with the window
+    Grab { to: (f32, f32), secs: f32, kind: &'static str },
     Nothing,
 }
 
@@ -77,6 +82,8 @@ struct Mark {
 enum MarkKind {
     Ripple { right: bool, ring: u32 },
     Select { from: (f32, f32), to: (f32, f32) },
+    /// a window's outline gliding from one place to the next, after `lead` seconds
+    Frame { from: [i32; 4], to: [i32; 4], lead: f32, secs: f32, resize: bool },
 }
 
 fn point(v: &Value, sw: f32, sh: f32) -> Option<(f32, f32)> {
@@ -188,6 +195,8 @@ struct State {
     last_act: Instant,
     alpha: f32,
     visible: bool,
+    /// holding a window: until when, and whether it is a resize (for the badge by the pointer)
+    grip: Option<(Instant, bool)>,
 }
 
 /// How long each action is shown once the cursor is there.
@@ -201,11 +210,13 @@ fn hold(d: &Do) -> f32 {
         Do::Look => 0.75,
         Do::Pen => 0.0,
         Do::Drag { .. } => 0.0,
+        Do::Grab { kind, .. } => if *kind == "button" { 0.35 } else { 0.0 },
         Do::Nothing => 0.05,
     }
 }
 
 fn run(rx: Receiver<Cmd>) {
+    crate::winctl::real_pixels();
     let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let dpi = unsafe { let dc = GetDC(None); let d = GetDeviceCaps(Some(dc), LOGPIXELSX); ReleaseDC(None, dc); d } as f32 / 96.0;
     let hwnd = unsafe {
@@ -252,6 +263,7 @@ fn run(rx: Receiver<Cmd>) {
         last_act: now,
         alpha: 0.0,
         visible: false,
+        grip: None,
     };
     let mut last = now;
     loop {
@@ -267,6 +279,13 @@ fn run(rx: Receiver<Cmd>) {
             }
             Ok(Cmd::Draw { x, y, w, h, secs }) => {
                 s.queue.extend(sketch(x, y, w, h, secs));
+                s.last_act = Instant::now();
+                s.visible = true;
+            }
+            Ok(Cmd::Window { grab, release, from, to, kind, secs }) => {
+                let lead = crate::winctl::LEAD;
+                s.queue.push_back(Step { to: Some(grab), what: Do::Grab { to: release, secs, kind }, secs: Some(lead - 0.05) });
+                s.marks.push(Mark { at: grab, kind: MarkKind::Frame { from, to, lead, secs, resize: kind == "resize" }, born: Instant::now(), life: lead + secs + 0.8 });
                 s.last_act = Instant::now();
                 s.visible = true;
             }
@@ -367,6 +386,23 @@ fn tick(s: &mut State, now: Instant, dt: f32, dpi: f32) {
             }
             Do::Look => {
                 s.spin = TAU * ease(t / 0.75);
+            }
+            Do::Grab { to, secs, kind } => {
+                if *kind == "button" {
+                    // a press on the title bar's button
+                    if s.marks.iter().all(|m| m.born < since || !matches!(m.kind, MarkKind::Ripple { .. })) {
+                        s.marks.push(Mark { at: s.pos, kind: MarkKind::Ripple { right: false, ring: 0 }, born: now, life: 0.6 });
+                    }
+                    s.squash = 1.0 - 0.18 * (1.0 - (t / 0.18).min(1.0));
+                } else {
+                    // squeeze to grab, then pull along with the window
+                    s.squash = 0.84;
+                    let from = s.pos;
+                    s.flight = Some(Flight { from, to: *to, start: now, secs: *secs, twirl: false, bend: 0.0 });
+                    s.grip = Some((now + Duration::from_secs_f32(*secs + 0.15), *kind == "resize"));
+                    s.doing = None;
+                    return;
+                }
             }
             Do::Drag { to } => {
                 // squeeze to "press", then pull the selection box along
@@ -477,6 +513,25 @@ fn user_arrow() -> Option<(Pixmap, f32, f32)> {
     }
 }
 
+/// A rounded rectangle.
+fn rrect(l: f32, t: f32, r: f32, b: f32, rad: f32) -> Option<tiny_skia::Path> {
+    let (l, r) = (l.min(r), l.max(r));
+    let (t, b) = (t.min(b), t.max(b));
+    let rad = rad.min((r - l) / 2.0).min((b - t) / 2.0).max(0.0);
+    let mut p = PathBuilder::new();
+    p.move_to(l + rad, t);
+    p.line_to(r - rad, t);
+    p.quad_to(r, t, r, t + rad);
+    p.line_to(r, b - rad);
+    p.quad_to(r, b, r - rad, b);
+    p.line_to(l + rad, b);
+    p.quad_to(l, b, l, b - rad);
+    p.line_to(l, t + rad);
+    p.quad_to(l, t, l + rad, t);
+    p.close();
+    p.finish()
+}
+
 /// The pointer, tip at (0, 0), about 24 units tall: the owner's rounded, tail-less arrow
 /// (like Vision Cursor Black), with soft corners.
 fn arrow() -> Option<tiny_skia::Path> {
@@ -518,6 +573,12 @@ fn paint(hwnd: HWND, s: &State, now: Instant, dpi: f32, sw: i32, sh: i32) {
             pts.push(from);
             pts.push(to);
         }
+        if let MarkKind::Frame { from, to, .. } = m.kind {
+            for r in [from, to] {
+                pts.push((r[0] as f32, r[1] as f32));
+                pts.push((r[2] as f32, r[3] as f32));
+            }
+        }
     }
     let pad = 90.0 * dpi;
     let x0 = pts.iter().map(|p| p.0).fold(f32::MAX, f32::min) - pad;
@@ -543,6 +604,44 @@ fn paint(hwnd: HWND, s: &State, now: Instant, dpi: f32, sw: i32, sh: i32) {
                 let (cx, cy) = o(m.at);
                 let rad = (6.0 + 34.0 * ease(t)) * dpi * (1.0 + 0.25 * ring as f32);
                 circle(&mut pm, cx, cy, rad, Some(rgba(r, g, b, 0.10 * life * a)), Some((rgba(r, g, b, 0.85 * life * a), 2.2 * dpi * life + 0.6)));
+            }
+            MarkKind::Frame { from, to, lead, secs, resize } => {
+                // the window's outline glides with it: a soft glow, a bright edge and corner brackets
+                let p = ease(((age - lead) / secs).clamp(0.0, 1.0));
+                let fade = if age > lead + secs { (1.0 - (age - lead - secs) / 0.8).clamp(0.0, 1.0) } else { (age / 0.25).min(1.0) };
+                let l = |x: i32, y: i32| x as f32 + (y - x) as f32 * p;
+                let (ax, ay) = o((l(from[0], to[0]), l(from[1], to[1])));
+                let (bx, by) = o((l(from[2], to[2]), l(from[3], to[3])));
+                if let Some(path) = rrect(ax, ay, bx, by, 9.0 * dpi) {
+                    pm.fill_path(&path, &paint_of(rgba(139, 92, 246, 0.07 * fade * a)), FillRule::Winding, Transform::identity(), None);
+                    for (w, al) in [(12.0, 0.08), (6.0, 0.16)] {
+                        pm.stroke_path(&path, &paint_of(rgba(120, 200, 255, al * fade * a)), &Stroke { width: w * dpi, line_join: tiny_skia::LineJoin::Round, ..Default::default() }, Transform::identity(), None);
+                    }
+                    let mut edge = Paint::default();
+                    edge.anti_alias = true;
+                    if let Some(g) = LinearGradient::new(
+                        Point::from_xy(ax, ay),
+                        Point::from_xy(bx, by),
+                        vec![GradientStop::new(0.0, rgba(140, 240, 255, 0.95 * fade * a)), GradientStop::new(1.0, rgba(190, 140, 255, 0.95 * fade * a))],
+                        SpreadMode::Pad,
+                        Transform::identity(),
+                    ) {
+                        edge.shader = g;
+                    }
+                    pm.stroke_path(&path, &edge, &Stroke { width: 2.0 * dpi, ..Default::default() }, Transform::identity(), None);
+                    // corner brackets: brighter while resizing
+                    let arm = (22.0 * dpi).min((bx - ax).abs() / 3.0).min((by - ay).abs() / 3.0);
+                    let mut b = PathBuilder::new();
+                    for (cx, cy, sx, sy) in [(ax, ay, 1.0, 1.0), (bx, ay, -1.0, 1.0), (ax, by, 1.0, -1.0), (bx, by, -1.0, -1.0)] {
+                        b.move_to(cx + sx * arm, cy);
+                        b.line_to(cx, cy);
+                        b.line_to(cx, cy + sy * arm);
+                    }
+                    if let Some(bp) = b.finish() {
+                        let w = if resize { 4.0 } else { 3.0 };
+                        pm.stroke_path(&bp, &paint_of(rgba(255, 255, 255, 0.9 * fade * a)), &Stroke { width: w * dpi, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() }, Transform::identity(), None);
+                    }
+                }
             }
             MarkKind::Select { from, .. } => {
                 // the box follows the cursor while dragging, then stays a moment
@@ -652,6 +751,39 @@ fn paint(hwnd: HWND, s: &State, now: Instant, dpi: f32, sw: i32, sh: i32) {
             let (sx, sy) = (cx + ang.cos() * 7.0 * dpi, cy + ang.sin() * 7.0 * dpi);
             circle(&mut pm, sx, sy, 3.2 * dpi, Some(rgba(120, 220, 255, 0.25 * a)), None);
             circle(&mut pm, sx, sy, 1.4 * dpi, Some(rgba(235, 250, 255, a)), None);
+        }
+    }
+
+    // holding a window: a small badge by the pointer (⤡ for resizing, ✥ for moving)
+    if let Some((until, resize)) = s.grip
+        && now < until
+    {
+        let (cx, cy) = o(s.pos);
+        let (bx, by) = (cx + 22.0 * dpi, cy + 26.0 * dpi);
+        circle(&mut pm, bx, by, 11.0 * dpi, Some(rgba(20, 22, 40, 0.92 * a)), Some((rgba(150, 210, 255, 0.95 * a), 1.4 * dpi)));
+        let r = 5.5 * dpi;
+        let mut p = PathBuilder::new();
+        let mut arrow = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            p.move_to(bx + x0, by + y0);
+            p.line_to(bx + x1, by + y1);
+            // heads at both ends
+            for (hx, hy, dx, dy) in [(x0, y0, x1 - x0, y1 - y0), (x1, y1, x0 - x1, y0 - y1)] {
+                let len = (dx * dx + dy * dy).sqrt().max(0.01);
+                let (ux, uy) = (dx / len, dy / len);
+                let h = 3.2 * dpi;
+                p.move_to(bx + hx + ux * h - uy * h * 0.8, by + hy + uy * h + ux * h * 0.8);
+                p.line_to(bx + hx, by + hy);
+                p.line_to(bx + hx + ux * h + uy * h * 0.8, by + hy + uy * h - ux * h * 0.8);
+            }
+        };
+        if resize {
+            arrow(-r, -r, r, r);
+        } else {
+            arrow(-r * 1.2, 0.0, r * 1.2, 0.0);
+            arrow(0.0, -r * 1.2, 0.0, r * 1.2);
+        }
+        if let Some(path) = p.finish() {
+            pm.stroke_path(&path, &paint_of(rgba(255, 255, 255, a)), &Stroke { width: 1.7 * dpi, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() }, Transform::identity(), None);
         }
     }
 
@@ -788,6 +920,7 @@ mod show_tests {
     #[test]
     #[ignore]
     fn cursor_tour() {
+        crate::winctl::real_pixels_process();
         let c = Cursor::start();
         let send = |v: Value| c.tx.send(Cmd::Act(v)).unwrap();
         let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
@@ -812,6 +945,29 @@ mod show_tests {
         println!("TOUR_TRIP");
         send(json!({"action": {"click": {"target": {"point": {"x": 0.15, "y": 0.2}}, "button": "right", "count": 1}}}));
         wait(5500);
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    /// Run with a window titled "Zahra window test" open: it grows from its corner, moves to the
+    /// middle and snaps right, with the orb's cursor grabbing and pulling.
+    #[test]
+    #[ignore]
+    fn window_tour() {
+        crate::winctl::real_pixels_process();
+        let c = super::Cursor::start();
+        let go = |v: serde_json::Value| {
+            let (said, show) = crate::winctl::arrange(&v).expect("arrange");
+            println!("TOUR {said}");
+            if let Some(sh) = show {
+                c.tx.send(super::Cmd::Window { grab: sh.grab, release: sh.release, from: sh.from, to: sh.to, kind: sh.kind, secs: sh.secs }).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2600));
+        };
+        go(serde_json::json!({"window": "Zahra window test", "action": "scale", "factor": 1.6}));
+        go(serde_json::json!({"window": "Zahra window test", "action": "center"}));
+        go(serde_json::json!({"window": "Zahra window test", "action": "snap_right"}));
     }
 }
 

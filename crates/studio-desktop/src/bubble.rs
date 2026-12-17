@@ -52,10 +52,10 @@ impl State {
 }
 
 const BRAINS: [&str; 4] = ["local", "claude", "chatgpt", "cloud"];
-const DESKDIVE_TOOLS: [&str; 7] = ["desktop_observe", "desktop_act", "desktop_draw", "desktop_clear_drawings", "session_status", "session_resume", "session_stop"];
+const DESKDIVE_TOOLS: [&str; 9] = ["desktop_observe", "desktop_act", "desktop_draw", "desktop_clear_drawings", "window_arrange", "window_list", "session_status", "session_resume", "session_stop"];
 const CLAUDE_BRIEF: &str = "You are the DeskDive desktop assistant in ALSAMI AI Code Studio, working on the user's Windows PC through the deskdive \
 tools: desktop_observe shows the screen, desktop_act clicks, types, scrolls and presses keys, desktop_draw paints \
-artwork on the desktop (desktop_clear_drawings removes it), session_status/session_resume/session_stop manage the session. \
+artwork on the desktop (desktop_clear_drawings removes it), window_arrange moves, resizes (from any corner), snaps, maximizes, minimizes, restores or raises a window without the user's mouse (use it for any window size or position request, never drag window edges), window_list shows the open windows, session_status/session_resume/session_stop manage the session. \
 When asked to draw, draw like a skilled illustrator, never with a few plain circles and boxes: one detailed SVG with many \
 hand-drawn-looking path strokes of varied width, soft gradients, shading and highlights, fine detail, built up in drawing \
 order. Point things out with desktop_draw too (an arrow or circle path). \
@@ -301,6 +301,19 @@ fn action_words(tool: &str, input: &Value) -> String {
         "desktop_observe" => "Looking at the screen".into(),
         "desktop_draw" => "Drawing".into(),
         "desktop_clear_drawings" => "Clearing drawings".into(),
+        "window_list" => "Looking at the open windows".into(),
+        "window_arrange" => {
+            let w = input["window"].as_str().filter(|w| !w.is_empty() && *w != "active").map(|w| format!(" {}", short(w, 24))).unwrap_or_default();
+            match input["action"].as_str().unwrap_or("") {
+                "resize" | "scale" | "bounds" => format!("Resizing{w}"),
+                "move" | "center" => format!("Moving{w}"),
+                "snap_left" | "snap_right" | "snap_top" | "snap_bottom" => format!("Snapping{w}"),
+                "maximize" => format!("Maximizing{w}"),
+                "minimize" => format!("Minimizing{w}"),
+                "restore" => format!("Restoring{w}"),
+                _ => format!("Bringing up{w}"),
+            }
+        }
         "session_stop" => "Stopping".into(),
         "desktop_act" => {
             let a = input.get("action").or_else(|| input.pointer("/update/ready"));
@@ -333,21 +346,21 @@ fn line_arabic(en: &str) -> String {
     let t = en.trim();
     let whole: &[(&str, &str)] = &[
         ("Still working on the last request. Esc stops it.", "لسه بشتغل على الطلب اللي فات. Esc بيوقفه."),
-        ("Got it. Starting DeskDive\u{2026}", "تمام. بشغل DeskDive\u{2026}"),
+        ("Got it. Starting\u{2026}", "تمام. ببدأ\u{2026}"),
         ("Type what Claude should do below.", "اكتب تحت عايزني أعمل إيه."),
-        ("Finished. DeskDive shows its reply on its own panel.", "خلصت. الرد ظاهر في لوحة DeskDive."),
+        ("Finished. The reply is on her panel.", "خلصت. الرد ظاهر في اللوحة."),
         ("Listening\u{2026} say what to do.", "بسمعك\u{2026} قول عايزني أعمل إيه."),
         ("Ready. Type a command below.", "جاهزة. اكتب طلبك تحت."),
         ("Heard you, working\u{2026} move the mouse to take over.", "سمعتك وبشتغل\u{2026} حرك الماوس عشان تمسك انت."),
         ("Paused \u{2014} you have control. Type /resume or a new command.", "وقفت مؤقتًا، التحكم معاك. اكتب /resume أو طلب جديد."),
-        ("Check DeskDive's overlay and click Confirm to allow this step.", "بص على شاشة DeskDive ودوس Confirm عشان توافق على الخطوة دي."),
+        ("Check the overlay and click Confirm to allow this step.", "بص على الشاشة ودوس Confirm عشان توافق على الخطوة دي."),
         ("Claude Code or DeskDive is missing on this PC.", "Claude Code أو DeskDive مش متسطبين على الجهاز."),
         ("Sleeping. Say \u{201C}Zahra, come to me\u{201D} to wake me.", "نايمة. قول «زهرة تعالي» عشان أصحى."),
         ("Yes? I\u{2019}m listening.", "أيوه؟ بسمعك."),
         ("Stopped listening.", "بطلت أسمع."),
         ("Paused for you \u{2026} listening.", "وقفت عشانك\u{2026} بسمعك."),
-        ("Starting fresh: Claude forgets the earlier requests.", "بدأنا من جديد: Claude نسي الطلبات اللي فاتت."),
-        ("DeskDive closed. Click the orb to start again.", "DeskDive اتقفل. دوس على الفقاعة عشان نبدأ تاني."),
+        ("Starting fresh: she forgets the earlier requests.", "بدأنا من جديد: نسيت الطلبات اللي فاتت."),
+        ("Zahra stopped. Click the orb to start again.", "زهرة وقفت. دوس على الفقاعة عشان نبدأ تاني."),
         ("Claude answered.", "رديت عليك."),
         ("Done.", "خلصت."),
         ("Paused. Press play or say what to do.", "واقفة مؤقتًا. دوس تشغيل أو قول أعمل إيه."),
@@ -387,17 +400,18 @@ fn pill_arabic(en: &str) -> String {
         ("Done", "خلصت"),
         ("Listening", "بسمعك\u{2026}"),
         ("Looking at the screen", "ببص على الشاشة"),
+        ("Looking at the open windows", "ببص على الشبابيك المفتوحة"),
         ("Looking at your screen", "ببص على الشاشة"),
         ("Drawing", "برسم"),
         ("Clearing drawings", "بمسح الرسومات"),
         ("Stopping", "بوقف"),
-        ("Stopping DeskDive", "بوقف"),
+        ("Stopping", "بوقف"),
         ("Selecting", "بحدد"),
         ("Waiting", "مستنية"),
         ("Scrolling down", "بنزل لتحت"),
         ("Scrolling up", "بطلع لفوق"),
         ("Pointing it out on screen", "بوريك على الشاشة"),
-        ("Checking DeskDive", "بتأكد"),
+        ("Checking her session", "بتأكد"),
         ("Resuming", "بكمل"),
         ("Again", "تاني"),
         ("A bit more", "كمان شوية"),
@@ -412,6 +426,13 @@ fn pill_arabic(en: &str) -> String {
         ("Clicking", "بدوس على"),
         ("Typing", "بكتب"),
         ("Pressing", "بضغط"),
+        ("Resizing", "بغير حجم"),
+        ("Moving", "بحرك"),
+        ("Snapping", "بثبت على جنب"),
+        ("Maximizing", "بكبر"),
+        ("Minimizing", "بصغر"),
+        ("Restoring", "برجع حجم"),
+        ("Bringing up", "بجيب قدام"),
         ("Moving", "بحرك الماوس لـ"),
         ("Checking", "بتأكد من"),
         ("Opening", "بفتح"),
@@ -466,10 +487,21 @@ fn shaped_b(ctx: &egui::Context, text: &str, size: f32, color: Color32, max_w: f
         return Some(t);
     }
     let (rgba, w, h) = crate::overlay::text_image(text, size * ppp * 1.05, [color.r(), color.g(), color.b()], max_w * ppp, bold)?;
+    // the rows that have ink, as fractions of the height (for centring by the letters)
+    let row_ink = |y: usize| (0..w).any(|x| rgba[(y * w + x) * 4 + 3] > 60);
+    let top = (0..h).find(|&y| row_ink(y)).unwrap_or(0);
+    let bottom = (0..h).rev().find(|&y| row_ink(y)).unwrap_or(h.saturating_sub(1));
+    ctx.data_mut(|d| d.insert_temp(id.with("ink"), (top as f32 / h.max(1) as f32, (bottom + 1) as f32 / h.max(1) as f32)));
     let tex = ctx.load_texture(format!("shaped-{}", id.value()), egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba), egui::TextureOptions::LINEAR);
     let out = (tex, Vec2::new(w as f32 / ppp, h as f32 / ppp));
     ctx.data_mut(|d| d.insert_temp(id, out.clone()));
     Some(out)
+}
+
+/// Where the letters of a shaped text start and end, top to bottom, as fractions of its image.
+fn ink_rows(ctx: &egui::Context, text: &str, size: f32, color: Color32, bold: bool) -> (f32, f32) {
+    let id = egui::Id::new(("shaped", text, (size * 10.0) as i32, color.to_array(), (f32::MAX as i32) / 8, bold));
+    ctx.data(|d| d.get_temp::<(f32, f32)>(id.with("ink"))).unwrap_or((0.0, 1.0))
 }
 
 /// A label that shows Arabic correctly (right-aligned in the space it gets); other text as usual.
@@ -792,9 +824,9 @@ fn doing(tool: &str) -> String {
         "desktop_observe" => "Looking at your screen\u{2026}".into(),
         "desktop_act" => "Working on the desktop\u{2026} move the mouse to take over.".into(),
         "overlay_annotate" => "Pointing it out on screen\u{2026}".into(),
-        "session_status" => "Checking DeskDive\u{2026}".into(),
+        "session_status" => "Checking her session\u{2026}".into(),
         "session_resume" => "Resuming\u{2026}".into(),
-        "session_stop" => "Stopping DeskDive\u{2026}".into(),
+        "session_stop" => "Stopping\u{2026}".into(),
         t => format!("Using {t}\u{2026}"),
     }
 }
@@ -828,7 +860,7 @@ impl Bubble {
             rx,
             ctx: cc.egui_ctx.clone(),
             state: State::Idle,
-            caption: "Click the orb to start DeskDive, or type a command below.".into(),
+            caption: "Click the orb to start Zahra, or type a command below.".into(),
             keep_panel: true,
             command: String::new(),
             answer: String::new(),
@@ -1097,7 +1129,7 @@ impl Bubble {
         if !self.agent_running() && self.state == State::Starting && self.on.load(Ordering::SeqCst) {
             // DeskDive is still starting: keep the words and hand them over once it is ready.
             self.queued.push(text);
-            self.paint(State::Starting, "Got it. Starting DeskDive\u{2026}", false);
+            self.paint(State::Starting, "Got it. Starting\u{2026}", false);
             return;
         }
         if self.agent_running() {
@@ -1320,7 +1352,7 @@ impl Bubble {
         }
         if line == "Ready" || line == "Listening" {
             if self.state == State::Working {
-                self.paint(State::Done, "Finished. DeskDive shows its reply on its own panel.", false);
+                self.paint(State::Done, "Finished. The reply is on her panel.", false);
             }
             if self.listen_now || self.ear.is_some() {
                 self.paint(State::Listening, "Listening\u{2026} say what to do.", true);
@@ -1332,7 +1364,7 @@ impl Bubble {
         } else if line.starts_with("Paused") {
             self.paint(State::Paused, "Paused \u{2014} you have control. Type /resume or a new command.", true);
         } else if line.contains("Confirm") || line.starts_with("Reviewing") {
-            self.paint(State::Review, "Check DeskDive's overlay and click Confirm to allow this step.", true);
+            self.paint(State::Review, "Check the overlay and click Confirm to allow this step.", true);
         } else if err.is_match(line) {
             let why = if line.contains("HTTP 4") {
                 let base = if self.brain == "local" { "FCC could not reach local Qwen. Load it in Code Studio." } else { "The model refused the request. Check it in FCC Admin or Accounts." };
@@ -1570,6 +1602,17 @@ impl Bubble {
         if before != self.arabic || self.arabic_at.is_some_and(|a| a.elapsed() < Duration::from_millis(50)) {
             crate::voice::prefer_language(&self.root, self.arabic);
         }
+    }
+
+    /// Forget the earlier requests, whatever the brain: Claude starts a new chat; DeskDive (local,
+    /// ChatGPT, cloud) closes its session, so the next request opens a fresh one.
+    fn new_conversation(&mut self) {
+        self.claude_session = None;
+        if self.brain != "claude" && (self.agent_running() || self.on.load(Ordering::SeqCst)) {
+            self.on.store(false, Ordering::SeqCst);
+            self.stop_agent(None);
+        }
+        self.paint(State::Idle, "Starting fresh: she forgets the earlier requests.", false);
     }
 
     /// Download and run the new installer; Zahra closes so it can replace her files.
@@ -2218,10 +2261,7 @@ impl Bubble {
             "cloudconnect" => {
                 let _ = Command::new("explorer").arg("http://127.0.0.1:8082/admin").spawn();
             }
-            "newclaude" => {
-                self.claude_session = None;
-                self.paint(State::Idle, "Starting fresh: Claude forgets the earlier requests.", false);
-            }
+            "newclaude" => self.new_conversation(),
             "mic" => self.set_mic(!self.voice_input),
             "careful:0" | "careful:1" => {
                 self.careful = id.ends_with('1');
@@ -2402,10 +2442,10 @@ impl Bubble {
                     p.agent_in = None;
                 }
                 if code != 0 && !self.stopping.load(Ordering::SeqCst) && self.state != State::Problem {
-                    let why = if last_err.is_empty() { "DeskDive stopped.".to_string() } else { short(&last_err, 120) };
+                    let why = if last_err.is_empty() { "Zahra stopped.".to_string() } else { short(&last_err, 120) };
                     self.paint(State::Problem, &why, true);
                 } else if !matches!(self.state, State::Problem | State::Done) {
-                    self.paint(State::Idle, "DeskDive closed. Click the orb to start again.", false);
+                    self.paint(State::Idle, "Zahra stopped. Click the orb to start again.", false);
                 }
             }
             Msg::ClaudeIdle(wgen) if wgen == current => {
@@ -2691,7 +2731,7 @@ impl Bubble {
         if resp.secondary_clicked() {
             self.menu = !self.menu;
         }
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "DeskDive bubble: click starts or stops, right-click for options"));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Zahra: click starts or stops, right-click for options"));
         self.orb_hover = resp.hovered();
         if false {
         }
@@ -2793,7 +2833,7 @@ impl Bubble {
 
     /// The orb's top-left corner inside the fixed window.
     fn orb_offset(&self) -> Vec2 {
-        Vec2::new(if self.corner.0 { self.win.x - 94.0 } else { 6.0 }, if self.corner.1 { self.win.y - 94.0 } else { 6.0 })
+        Vec2::new(if self.corner.0 { self.win.x - 94.0 - SIDE } else { 6.0 + SIDE }, if self.corner.1 { self.win.y - 94.0 } else { 6.0 })
     }
 
     /// A box of `size` next to the orb, toward the open side of the screen.
@@ -2973,7 +3013,9 @@ impl Bubble {
         if let Some((tex, sz)) = &img {
             // shaped Arabic: right-aligned next to the buttons
             let x = (clip.right() - 6.0 - sz.x).max(rect.left() + 12.0);
-            let r = egui::Rect::from_min_size(Pos2::new(x, rect.center().y - sz.y / 2.0), *sz);
+            // centre the ink of the letters, not the image (it has room for marks above and below)
+            let (t, b) = ink_rows(ui.ctx(), &shown, 15.0, ink, true);
+            let r = egui::Rect::from_min_size(Pos2::new(x, rect.center().y - sz.y * (t + b) / 2.0), *sz);
             let uv = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             let pc = p.with_clip_rect(clip);
             // shadow, then a dark outline all round, then the white letters
@@ -2984,7 +3026,9 @@ impl Bubble {
             pc.image(tex.id(), r, uv, Color32::WHITE);
             span = Some((r.right(), r.left().max(clip.left() + 8.0)));
         } else {
-            let at = Pos2::new(rect.left() + 18.0, rect.center().y - galley.size().y / 2.0);
+            // centre the capitals (from the top of "H" to the baseline), not the line box
+            let cap = ui.painter().layout_no_wrap("H".into(), font.clone(), ink).mesh_bounds;
+            let at = Pos2::new(rect.left() + 18.0, rect.center().y - cap.center().y);
             let pc = p.with_clip_rect(clip);
             pc.galley_with_override_text_color(at + Vec2::new(0.0, 2.0), galley.clone(), Color32::from_black_alpha(150));
             for d in OUTLINE {
@@ -3107,7 +3151,7 @@ impl Bubble {
                 label_any(ui, &self.caption.clone(), 12.5, theme::muted());
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.command)
-                        .hint_text("Type a command for DeskDive\u{2026}")
+                        .hint_text("Type a command for Zahra\u{2026}")
                         .desired_width(f32::INFINITY)
                         .margin(Margin::symmetric(10, 6)),
                 );
@@ -3119,15 +3163,27 @@ impl Bubble {
                 }
                 }
                 // The list scrolls inside the room it has; Close stays visible below it.
-                egui::ScrollArea::vertical().max_height(self.menu_max).auto_shrink([false, true]).show(ui, |ui| {
+                // a menu that was closed last frame opens at the top of its list
+                let pass = ui.ctx().cumulative_pass_nr();
+                let key = egui::Id::new("menu-last-pass");
+                let last = ui.ctx().data_mut(|d| {
+                    let l = d.get_temp::<u64>(key).unwrap_or(0);
+                    d.insert_temp(key, pass);
+                    l
+                });
+                let mut list = egui::ScrollArea::vertical().max_height(self.menu_max).auto_shrink([false, true]);
+                if last == 0 || pass > last + 2 {
+                    list = list.vertical_scroll_offset(0.0);
+                }
+                list.show(ui, |ui| {
                     soft_line(ui);
                     let on = self.on.load(Ordering::SeqCst);
-                    if matches!(self.state, State::Paused) && ui.button("Resume DeskDive").clicked() {
+                    if matches!(self.state, State::Paused) && ui.button("Resume Zahra").clicked() {
                         self.menu = false;
                         self.tray_menu_done = true;
                         self.give("/resume".into());
                     }
-                    if ui.button(if on { "Stop DeskDive" } else { "Start DeskDive" }).clicked() {
+                    if ui.button(if on { "Stop Zahra" } else { "Start Zahra" }).clicked() {
                         self.menu = false;
                         self.tray_menu_done = true;
                         self.toggle();
@@ -3241,9 +3297,9 @@ impl Bubble {
                         self.ask_by = v.into();
                         self.save_place();
                     }
-                    if self.brain == "claude" && ui.button("New Claude conversation").clicked() {
-                        self.claude_session = None;
-                        self.paint(State::Idle, "Starting fresh: Claude forgets the earlier requests.", false);
+                    if ui.button("New conversation").on_hover_text("She forgets the earlier requests and starts fresh, whatever brain she uses").clicked() {
+                        self.tray_menu_done = true;
+                        self.new_conversation();
                     }
                 });
                 soft_line(ui);
@@ -3551,8 +3607,17 @@ impl eframe::App for Bubble {
                 let mut r = self.beside(orb, self.pill_size);
                 // tucked a little under the orb, like a caption
                 r = r.translate(Vec2::new(0.0, if self.corner.1 { 14.0 } else { -14.0 }));
-                let cx = orb.center().x - self.pill_size.x / 2.0;
-                r = egui::Rect::from_min_size(Pos2::new(cx.clamp(0.0, (self.win.x - self.pill_size.x).max(0.0)), r.top()), self.pill_size);
+                // centred under the orb, but always whole on the screen: near an edge it slides inward
+                let w = self.pill_size.x;
+                let (mut lo, mut hi) = (4.0f32, self.win.x - 4.0);
+                if let Some(win) = ui.ctx().input(|i| i.viewport().outer_rect)
+                    && let Some(area) = work_area(win.min + orb.center().to_vec2(), ui.ctx().pixels_per_point())
+                {
+                    lo = lo.max(area.left() - win.min.x + 8.0);
+                    hi = hi.min(area.right() - win.min.x - 8.0);
+                }
+                let cx = (orb.center().x - w / 2.0).min(hi - w).max(lo);
+                r = egui::Rect::from_min_size(Pos2::new(cx, r.top()), self.pill_size);
                 let got = ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| self.action_label(ui, &text)).inner;
                 self.pill_size = got.size();
                 shapes.push((got, got.height() / 2.0));
@@ -3660,7 +3725,7 @@ pub fn run(root: PathBuf, port: u16) -> eframe::Result {
         use windows::Win32::UI::WindowsAndMessaging::*;
         let _keep = windows::Win32::System::Threading::CreateMutexW(None, true, windows::core::w!("Local\\AlsamiDeskDiveOrb"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(h) = FindWindowW(None, windows::core::w!("DeskDive")) {
+            if let Ok(h) = FindWindowW(None, windows::core::w!("Zahra")) {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             }
             return Ok(());
@@ -3676,7 +3741,7 @@ pub fn run(root: PathBuf, port: u16) -> eframe::Result {
         std::env::set_var("WGPU_DX12_PRESENTATION_SYSTEM", "Visual");
     }
     let mut vp = egui::ViewportBuilder::default()
-        .with_title("DeskDive")
+        .with_title("Zahra")
         .with_app_id("AlsamiDeskDive")
         .with_icon({
             let img = image::load_from_memory(include_bytes!("../assets/zahra.png")).expect("icon").into_rgba8();
@@ -3698,7 +3763,9 @@ pub fn run(root: PathBuf, port: u16) -> eframe::Result {
 }
 
 /// The orb window's fixed size (points).
-const WIN: Vec2 = Vec2::new(470.0, 720.0);
+const WIN: Vec2 = Vec2::new(620.0, 720.0);
+/// Room beside the orb inside its window, so the label can sit centred under it.
+const SIDE: f32 = 140.0;
 
 /// The work area (screen minus taskbar) of the monitor under `p`, in points.
 fn work_area(p: Pos2, ppp: f32) -> Option<egui::Rect> {

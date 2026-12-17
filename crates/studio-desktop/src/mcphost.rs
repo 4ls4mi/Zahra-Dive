@@ -301,6 +301,31 @@ fn art_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "window_arrange",
+            "description": "Move, resize, snap, maximize, minimize, restore or raise a window, without the user's mouse (it works on every app, where dragging an edge with background input does not). Use this whenever the user asks to make a window bigger or smaller, drag it from a corner, move it, put it on one side, fill the screen, hide it or bring it up. The window glides there and the orb's pointer shows the grab and pull.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": {"type": "string", "description": "Part of the window's title or its app name (e.g. \"Notepad\"); \"active\" for the one in front (default)."},
+                    "action": {"type": "string", "enum": ["resize", "scale", "move", "bounds", "center", "snap_left", "snap_right", "snap_top", "snap_bottom", "maximize", "minimize", "restore", "front", "topmost", "not_topmost"],
+                        "description": "resize: new width/height, pulled from a corner; scale: bigger or smaller by a factor (1.2 = a little bigger, 0.8 = a little smaller); move: new top-left x/y; bounds: x, y, width and height at once; center; snap_*: half the screen; maximize/minimize/restore; front: bring it up; topmost/not_topmost: keep it above others or not."},
+                    "width": {"type": "number", "minimum": 0.05, "maximum": 1, "description": "Fraction of the usable screen width (resize, bounds)."},
+                    "height": {"type": "number", "minimum": 0.05, "maximum": 1, "description": "Fraction of the usable screen height (resize, bounds)."},
+                    "x": {"type": "number", "minimum": 0, "maximum": 1, "description": "Left edge as a fraction of the usable screen (move, bounds)."},
+                    "y": {"type": "number", "minimum": 0, "maximum": 1, "description": "Top edge as a fraction of the usable screen (move, bounds)."},
+                    "factor": {"type": "number", "minimum": 0.2, "maximum": 5, "description": "For scale: 1.2 = 20% bigger."},
+                    "corner": {"type": "string", "enum": ["bottom_right", "bottom_left", "top_right", "top_left", "right", "left", "top", "bottom"], "description": "Which corner or edge is pulled when resizing (the opposite one stays put). Default bottom_right."}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "window_list",
+            "description": "The open windows (title, app, whether it is in front, normal/maximized/minimized, and its place in screen pixels), front to back.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        }),
+        json!({
             "name": "desktop_clear_drawings",
             "description": "Remove drawings from the desktop: one by its id, or all of them when no id is given.",
             "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "additionalProperties": false}
@@ -318,6 +343,16 @@ fn art_call(shared: &Shared, name: &str, a: &Value) -> Option<Value> {
     let send = |c: Cmd| shared.art.lock().map(|t| t.send(c).is_ok()).unwrap_or(false);
     match name {
         "overlay_annotate" => Some(text_result("Use desktop_draw (SVG artwork) instead.", true)),
+        "window_list" => Some(text_result(&crate::winctl::list_json().to_string(), false)),
+        "window_arrange" => Some(match crate::winctl::arrange(a) {
+            Ok((said, show)) => {
+                if let (Some(sh), Ok(tx)) = (show, shared.cursor.lock()) {
+                    let _ = tx.send(crate::cursor::Cmd::Window { grab: sh.grab, release: sh.release, from: sh.from, to: sh.to, kind: sh.kind, secs: sh.secs });
+                }
+                text_result(&said, false)
+            }
+            Err(e) => text_result(&e, true),
+        }),
         "desktop_clear_drawings" => {
             let id = a["id"].as_str().map(str::to_string);
             send(Cmd::Clear(id));
@@ -533,6 +568,7 @@ mod art_tests {
     #[test]
     #[ignore] // draws a picture on the desktop for a few seconds
     fn art_tool_draws_through_the_relay() {
+        crate::winctl::real_pixels_process();
         let dd = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("DeskDive").join("bin").join("deskdive.exe");
         let host = McpHost::start(&dd).expect("host");
         let list = tests_turn(host.port, &host.token, json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}));

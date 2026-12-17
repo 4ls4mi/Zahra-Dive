@@ -128,7 +128,7 @@ impl OrbTray {
         }
         let everything = check("named:0", "Hear everything I say", true);
         let named = check("named:1", "Only when I say Zahra", false);
-        let new_claude = item("newclaude", "New Claude conversation");
+        let new_claude = item("newclaude", "New conversation");
         let ask = [
             check("askby:screen", "On screen: click Allow or Don\u{2019}t allow", true),
             check("askby:voice", "By voice: say yes or no", false),
