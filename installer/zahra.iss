@@ -1,4 +1,4 @@
-; Zahra installer (Inno Setup 6). Build: iscc /DVersion=0.1.0 installer\zahra.iss
+﻿; Zahra installer (Inno Setup 6). Build: iscc /DVersion=0.1.0 installer\zahra.iss
 ; after `cargo build --release --workspace`. Installs for this user only (no admin needed).
 #ifndef Version
   #define Version "0.1.0"
@@ -43,6 +43,7 @@ Source: "..\app\whisper_server.py"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\app\whisper_live.py"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\models.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
 Source: "..\scripts\setup-voice.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\vinput\*"; DestDir: "{app}\tools\bin"; Flags: ignoreversion
 Source: "..\crates\studio-desktop\assets\zahra.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
