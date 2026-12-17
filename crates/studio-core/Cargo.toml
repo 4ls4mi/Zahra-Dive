@@ -1,0 +1,16 @@
+[package]
+name = "studio-core"
+description = "Shared model catalog, settings, history and transcript logic of ALSAMI AI Code Studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+walkdir.workspace = true
+parking_lot.workspace = true
