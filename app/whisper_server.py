@@ -53,8 +53,11 @@ def pick_language(audio: np.ndarray, language: str | None) -> str | None:
     allowed = [x.strip().split("-")[0] for x in language.split(",") if x.strip()]
     try:
         _, _, probs = model.detect_language(audio)
-        best = max((p for p in probs if p[0] in allowed), key=lambda p: p[1], default=None)
-        return best[0] if best else allowed[0]
+        # the first language (the one being spoken) stays unless another is clearly likelier
+        p = dict(x for x in probs if x[0] in allowed)
+        first = p.get(allowed[0], 0.0)
+        other = max(allowed[1:], key=lambda k: p.get(k, 0.0)) if len(allowed) > 1 else allowed[0]
+        return other if p.get(other, 0.0) > max(0.6, first * 3) else allowed[0]
     except Exception:  # noqa: BLE001
         return allowed[0]
 

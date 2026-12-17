@@ -134,6 +134,8 @@ impl Ear {
         let (py, model, script) = whisper_paths(root).ok_or_else(|| anyhow::anyhow!("Voice is not set up on this PC (tools\\whisper-fast is missing)."))?;
         let mut cmd = Command::new(py);
         cmd.arg("-I").arg(script).arg(model).arg(languages());
+        // the language you are speaking now comes first in this file: the recognizer sticks with it
+        cmd.env("WHISPER_LANG_FILE", root.join("app-data").join("deskdive").join("speech-lang.txt"));
         if fast {
             cmd.arg("fast");
         }
@@ -275,6 +277,21 @@ fn strip_markdown(text: &str) -> String {
 /// Arabic letters folded so spelling variants match: no diacritics, one alef, ه for ة, ي for ى.
 /// Languages speech is heard in: "ar,en" (default: Arabic and English only) or "auto" (any).
 pub static LANGS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Put the language you are speaking first ("ar,en" or "en,ar"), so the recognizer keeps to it.
+pub fn prefer_language(root: &Path, arabic: bool) {
+    let l = languages();
+    if l == "auto" || !l.contains(',') {
+        return;
+    }
+    let want = if arabic { "ar" } else { "en" };
+    let mut parts: Vec<&str> = l.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
+    if let Some(i) = parts.iter().position(|p| *p == want) {
+        let w = parts.remove(i);
+        parts.insert(0, w);
+    }
+    let _ = std::fs::write(root.join("app-data").join("deskdive").join("speech-lang.txt"), parts.join(","));
+}
 
 pub fn languages() -> String {
     let l = LANGS.lock().unwrap().clone();

@@ -72,7 +72,7 @@ short. The user may talk while you work; their newest words always win (\"don't 
 To animate a drawing, give each moving part an id and pass desktop_draw animations (or frames for a flipbook). Look before you act and check the result \
 after. Do only what the user asked. DeskDive pauses when the user moves the mouse or types, and risky steps wait for \
 the user's Confirm on DeskDive's overlay: tell them when that is needed. Answer in one to three short sentences that \
-read well aloud, in the user's language.";
+read well aloud, in the user's language. Always answer in the language the user speaks to you: Egyptian Arabic when they speak Arabic, English when they speak English. Do not switch languages unless they do.";
 
 /// What background work tells the window.
 enum Msg {
@@ -171,6 +171,8 @@ pub struct Bubble {
     tray_shown: bool,
     /// you last spoke or typed in Arabic: the pill's words follow
     arabic: bool,
+    /// when you last said something in Arabic
+    arabic_at: Option<Instant>,
     /// updates from GitHub: results come in here (None = checked by hand, nothing newer)
     upd_tx: std::sync::mpsc::Sender<Option<crate::update::Release>>,
     upd_rx: std::sync::mpsc::Receiver<Option<crate::update::Release>>,
@@ -321,6 +323,55 @@ fn action_words(tool: &str, input: &Value) -> String {
         }
         t => doing(t).trim_end_matches('\u{2026}').to_string(),
     }
+}
+
+/// Her fixed lines (captions) in Egyptian Arabic. Anything not listed goes through the pill's words.
+fn line_arabic(en: &str) -> String {
+    if crate::overlay::has_arabic(en) {
+        return en.to_string();
+    }
+    let t = en.trim();
+    let whole: &[(&str, &str)] = &[
+        ("Still working on the last request. Esc stops it.", "لسه بشتغل على الطلب اللي فات. Esc بيوقفه."),
+        ("Got it. Starting DeskDive\u{2026}", "تمام. بشغل DeskDive\u{2026}"),
+        ("Type what Claude should do below.", "اكتب تحت عايزني أعمل إيه."),
+        ("Finished. DeskDive shows its reply on its own panel.", "خلصت. الرد ظاهر في لوحة DeskDive."),
+        ("Listening\u{2026} say what to do.", "بسمعك\u{2026} قول عايزني أعمل إيه."),
+        ("Ready. Type a command below.", "جاهزة. اكتب طلبك تحت."),
+        ("Heard you, working\u{2026} move the mouse to take over.", "سمعتك وبشتغل\u{2026} حرك الماوس عشان تمسك انت."),
+        ("Paused \u{2014} you have control. Type /resume or a new command.", "وقفت مؤقتًا، التحكم معاك. اكتب /resume أو طلب جديد."),
+        ("Check DeskDive's overlay and click Confirm to allow this step.", "بص على شاشة DeskDive ودوس Confirm عشان توافق على الخطوة دي."),
+        ("Claude Code or DeskDive is missing on this PC.", "Claude Code أو DeskDive مش متسطبين على الجهاز."),
+        ("Sleeping. Say \u{201C}Zahra, come to me\u{201D} to wake me.", "نايمة. قول «زهرة تعالي» عشان أصحى."),
+        ("Yes? I\u{2019}m listening.", "أيوه؟ بسمعك."),
+        ("Stopped listening.", "بطلت أسمع."),
+        ("Paused for you \u{2026} listening.", "وقفت عشانك\u{2026} بسمعك."),
+        ("Starting fresh: Claude forgets the earlier requests.", "بدأنا من جديد: Claude نسي الطلبات اللي فاتت."),
+        ("DeskDive closed. Click the orb to start again.", "DeskDive اتقفل. دوس على الفقاعة عشان نبدأ تاني."),
+        ("Claude answered.", "رديت عليك."),
+        ("Done.", "خلصت."),
+        ("Paused. Press play or say what to do.", "واقفة مؤقتًا. دوس تشغيل أو قول أعمل إيه."),
+        ("Stopped.", "وقفت."),
+        ("Allowed.", "تمام، مسموح."),
+        ("Not allowed: she will ask you what to do.", "مش مسموح: هسألك أعمل إيه."),
+        ("Connecting to Claude\u{2026}", "بتوصل بـ Claude\u{2026}"),
+        ("Connecting to ChatGPT\u{2026}", "بتوصل بـ ChatGPT\u{2026}"),
+        ("Connecting to the cloud model\u{2026}", "بتوصل بالموديل اللي على السحابة\u{2026}"),
+        ("Getting local Qwen ready\u{2026}", "بجهز Qwen على الجهاز\u{2026}"),
+        ("Checking for updates\u{2026}", "بشوف في تحديث\u{2026}"),
+    ];
+    if let Some((_, a)) = whole.iter().find(|(e, _)| *e == t) {
+        return a.to_string();
+    }
+    for (e, a) in [("Heard: ", "سمعت: "), ("Doing: ", "بعمل: "), ("Changing course: ", "بغير الخطة: "), ("On it: ", "حاضر: "), ("Downloading Zahra ", "بنزل زهرة ")] {
+        if let Some(rest) = t.strip_prefix(e) {
+            return format!("{a}{rest}");
+        }
+    }
+    if let Some(rest) = t.strip_prefix("Stopped (heard ") {
+        return format!("وقفت (سمعت {}", rest);
+    }
+    pill_arabic(en)
 }
 
 /// The pill's words in Arabic (Egyptian, as she speaks), keeping names and typed text as they are.
@@ -826,6 +877,7 @@ impl Bubble {
             tray_menu_done: false,
             tray_shown: false,
             arabic: false,
+            arabic_at: None,
             upd_tx: upd.0.clone(),
             upd_rx: upd.1,
             update: None,
@@ -926,7 +978,7 @@ impl Bubble {
 
     fn paint(&mut self, s: State, text: &str, keep: bool) {
         self.state = s;
-        self.caption = text.to_string();
+        self.caption = if self.arabic { line_arabic(text) } else { text.to_string() };
         self.keep_panel = keep || !matches!(s, State::Idle | State::Done);
         self.hovered_at = Instant::now();
     }
@@ -1028,7 +1080,7 @@ impl Bubble {
     /// A typed command: into the running session, or a new session that starts with it.
     fn give(&mut self, text: String) {
         if text.chars().any(|c| c.is_alphabetic()) && !text.starts_with('/') {
-            self.arabic = crate::overlay::has_arabic(&text);
+            self.note_language(&text);
         }
         self.show_answer = false;
         self.overlay.hide();
@@ -1500,6 +1552,26 @@ impl Bubble {
         .is_match(&t)
     }
 
+    /// Keep to the language you are speaking. Arabic switches her to Arabic at once; English only
+    /// after a clear English sentence (three words or more) that is not right after Arabic, so a short
+    /// or misheard phrase does not flip her mid-conversation.
+    fn note_language(&mut self, t: &str) {
+        let before = self.arabic;
+        if crate::overlay::has_arabic(t) {
+            self.arabic = true;
+            self.arabic_at = Some(Instant::now());
+        } else {
+            let words = t.split_whitespace().filter(|w| w.chars().any(|c| c.is_ascii_alphabetic())).count();
+            let recent = self.arabic_at.is_some_and(|a| a.elapsed() < Duration::from_secs(20));
+            if words >= 3 && !recent {
+                self.arabic = false;
+            }
+        }
+        if before != self.arabic || self.arabic_at.is_some_and(|a| a.elapsed() < Duration::from_millis(50)) {
+            crate::voice::prefer_language(&self.root, self.arabic);
+        }
+    }
+
     /// Download and run the new installer; Zahra closes so it can replace her files.
     fn start_update(&mut self, r: crate::update::Release) {
         self.caption = format!("Downloading Zahra {}\u{2026}", r.version);
@@ -1717,6 +1789,11 @@ impl Bubble {
 
     /// Pass words to the running Claude turn. Returns false when it has no open input.
     fn claude_say(&mut self, text: &str) -> bool {
+        let text = if self.arabic && !crate::overlay::has_arabic(text) {
+            format!("{text}\n\n(I am speaking Arabic: answer me in Egyptian Arabic.)")
+        } else {
+            text.to_string()
+        };
         let line = json!({"type": "user", "message": {"role": "user", "content": text}}).to_string();
         let ok = self
             .procs
@@ -1814,7 +1891,7 @@ impl Bubble {
                     }
                     Heard::Final(t) if t.chars().count() > 1 => {
                         if t.chars().any(|c| c.is_alphabetic()) {
-                            self.arabic = crate::overlay::has_arabic(&t);
+                            self.note_language(&t);
                         }
                         heard = Some(t);
                         break;
@@ -1925,7 +2002,12 @@ impl Bubble {
                 };
                 self.caption = self.action.clone();
                 if self.speak || self.ask_by == "voice" {
-                    self.voice.say(if yes { "Okay, doing it." } else { "Okay, I won't." });
+                    self.voice.say(match (yes, self.arabic) {
+                        (true, false) => "Okay, doing it.",
+                        (false, false) => "Okay, I won't.",
+                        (true, true) => "تمام، بعملها.",
+                        (false, true) => "تمام، مش هعملها.",
+                    });
                 }
                 return;
             }
@@ -1963,7 +2045,8 @@ impl Bubble {
                 return;
             }
             self.paint(State::Working, &format!("Heard: {}", short(&t, 120)), false);
-            let a = ack(&t);
+            // the reply right away is in the language you are speaking (even if a phrase came out English)
+            let a = if self.arabic && !crate::overlay::has_arabic(&t) { "حاضر." } else { ack(&t) };
             self.give(t);
             // a reply at once, while it thinks
             self.action = a.into();
@@ -3403,7 +3486,11 @@ impl eframe::App for Bubble {
                     // ask out loud, and listen for the answer
                     let what = body.lines().next().unwrap_or_default().to_string();
                     self.action = format!("{title} Say yes or no.");
-                    self.voice.say(&format!("I need your permission. {what} Should I do it? Say yes or no."));
+                    if self.arabic {
+                        self.voice.say(&format!("محتاجة إذنك. {what} أعملها؟ قول آه أو لأ."));
+                    } else {
+                        self.voice.say(&format!("I need your permission. {what} Should I do it? Say yes or no."));
+                    }
                     if self.ear.is_none() {
                         self.hear();
                     }
@@ -3771,6 +3858,15 @@ unsafe extern "system" fn no_caption(h: windows::Win32::Foundation::HWND, msg: u
 #[cfg(test)]
 mod wake_tests {
     use super::Bubble;
+
+    #[test]
+    fn captions_in_arabic() {
+        assert_eq!(super::line_arabic("Yes? I\u{2019}m listening."), "أيوه؟ بسمعك.");
+        assert_eq!(super::line_arabic("Heard: open youtube"), "سمعت: open youtube");
+        assert_eq!(super::line_arabic("On it: افتح يوتيوب"), "On it: افتح يوتيوب");
+        assert_eq!(super::line_arabic("Done."), "خلصت.");
+        assert_eq!(super::line_arabic("Clicking Save"), "بدوس على Save");
+    }
 
     #[test]
     fn pill_words_in_arabic() {

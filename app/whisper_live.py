@@ -96,7 +96,7 @@ def main() -> None:
         # The speech server Code Studio already runs answers in well under a second, even while
         # the local model fills the graphics card; loading a second copy here would be slow.
         send("ready", "speech server")
-        fast_loop(buf, lock, done, lambda pcm: server_text(pcm, lang[0]), True)
+        fast_loop(buf, lock, done, lambda pcm: server_text(pcm, preferred(lang[0])), True)
         return
     model, where = load(model_dir)
     gpu = where == "graphics card"
@@ -159,15 +159,32 @@ def server_up() -> bool:
         return False
 
 
+def preferred(lang: str | None) -> str | None:
+    """The list with the language you are speaking now first (the bubble keeps it in WHISPER_LANG_FILE)."""
+    if not lang or "," not in lang:
+        return lang
+    try:
+        want = Path(os.environ["WHISPER_LANG_FILE"]).read_text(encoding="utf-8").strip()
+        if sorted(x.strip() for x in want.split(",")) == sorted(x.strip() for x in lang.split(",")):
+            return want
+    except Exception:  # noqa: BLE001 - no file yet: the list as given
+        pass
+    return lang
+
+
 def pick_language(model, audio, lang: str | None) -> str | None:
-    """One language, or the most likely of a list such as "ar,en"."""
+    """One language, or the most likely of a list such as "ar,en". The first one (the language you are
+    speaking) is kept unless another is clearly likelier, so a short or mixed phrase does not flip it."""
+    lang = preferred(lang)
     if not lang or "," not in lang:
         return lang
     allowed = [x.strip() for x in lang.split(",") if x.strip()]
     try:
         _, _, probs = model.detect_language(audio)
-        best = max((p for p in probs if p[0] in allowed), key=lambda p: p[1], default=None)
-        return best[0] if best else allowed[0]
+        p = dict(x for x in probs if x[0] in allowed)
+        first = p.get(allowed[0], 0.0)
+        other = max(allowed[1:], key=lambda k: p.get(k, 0.0))
+        return other if p.get(other, 0.0) > max(0.6, first * 3) else allowed[0]
     except Exception:
         return allowed[0]
 
