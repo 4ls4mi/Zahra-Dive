@@ -56,6 +56,14 @@ impl Paths {
         root.join("models.json").is_file().then(|| Self::new(root))
     }
 
+    /// The ALSAMI AI Code Studio folder saved on this PC (`%LOCALAPPDATA%\CodeStudio\root.txt`),
+    /// so a separate Zahra can reuse the Whisper and FCC it already installed.
+    pub fn studio_root() -> Option<PathBuf> {
+        let saved = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("CodeStudio").join("root.txt"))?;
+        let root = PathBuf::from(std::fs::read_to_string(saved).ok()?.trim());
+        root.join("models.json").is_file().then_some(root)
+    }
+
     pub fn ensure_dirs(&self) {
         for dir in [&self.uploads, &self.exports] {
             let _ = std::fs::create_dir_all(dir);

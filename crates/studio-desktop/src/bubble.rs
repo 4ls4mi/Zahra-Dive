@@ -179,6 +179,9 @@ pub struct Bubble {
     /// a newer release, and whether its card is showing
     update: Option<crate::update::Release>,
     update_card: bool,
+    /// when a permission card was last answered, and when the update card first showed
+    answered_at: Option<Instant>,
+    update_since: Option<Instant>,
     /// the two buttons of the card beside the bubble (no, yes)
     card_labels: (String, String),
     update_fail: Option<Arc<Mutex<Option<String>>>>,
@@ -917,6 +920,8 @@ impl Bubble {
             upd_rx: upd.1,
             update: None,
             update_card: false,
+            answered_at: None,
+            update_since: None,
             card_labels: ("Don\u{2019}t allow".into(), "Allow".into()),
             update_fail: None,
             menu_tray: false,
@@ -988,6 +993,8 @@ impl Bubble {
         }
         self.voice_input = v["voice"].as_bool() != Some(false);
         self.speak = v["speak_aloud"].as_bool() == Some(true);
+        // which Windows voice reads her answers: the modern Microsoft voices unless "basic" was picked
+        crate::voice::MODERN.store(v["talk_voice"].as_str() != Some("basic"), Ordering::SeqCst);
         self.careful = v["careful"].as_bool() == Some(true);
         self.wake = v["wake"].as_bool() != Some(false);
         self.named_only = v["named_only"].as_bool() == Some(true);
@@ -999,7 +1006,7 @@ impl Bubble {
     fn save_place(&self) {
         let o = self.orb_offset();
         let (left, top) = self.pos.map(|p| ((p.x + o.x) as f64, (p.y + o.y) as f64)).unwrap_or((-1.0, -1.0));
-        let mut v = json!({"brain": self.brain, "picks": self.picks, "voice": self.voice_input, "speak_aloud": self.speak, "auto": self.auto, "careful": self.careful, "wake": self.wake, "named_only": self.named_only, "ask_by": self.ask_by, "languages": crate::voice::languages()});
+        let mut v = json!({"brain": self.brain, "picks": self.picks, "voice": self.voice_input, "speak_aloud": self.speak, "auto": self.auto, "careful": self.careful, "wake": self.wake, "named_only": self.named_only, "ask_by": self.ask_by, "languages": crate::voice::languages(), "talk_voice": if crate::voice::MODERN.load(Ordering::SeqCst) { "microsoft" } else { "basic" }});
         if left >= -10000.0 && top >= -10000.0 && self.pos.is_some() {
             v["left"] = left.into();
             v["top"] = top.into();
@@ -1787,7 +1794,7 @@ impl Bubble {
     /// "No" wins when both appear ("no, don't allow it").
     fn yes_no(t: &str) -> Option<bool> {
         let t = crate::voice::fold_ar(&t.to_lowercase());
-        let no = regex::Regex::new(r"\b(?:no|nope|don'?t|do\s+not|cancel|deny|refuse|stop|never)\b|(?:^|\s)(?:لا|لأ|لاء|لاا|متعمليش|ما\s*تعمليش|متعمليهاش|الغ[يى]|ارفض|مرفوض|ممنوع|بلاش|لا\s*لا)(?:\s|$|[.,،!])").expect("regex");
+        let no = regex::Regex::new(r"\b(?:no|nope|don'?t|do\s+not|cancel|deny|refuse|stop|never)\b|(?:^|\s)(?:مش|مو|ما)\s*(?:موافق[ةه]?|عايز|عاوز|عايزه|عاوزه|تعمل[يى]?ها|تعمل[يى]?|اسمح)|(?:^|\s)(?:لا|لأ|لاء|لاا|متعمليش|ما\s*تعمليش|متعمليهاش|الغ[يى]|ارفض|مرفوض|ممنوع|بلاش|لا\s*لا)(?:\s|$|[.,،!])").expect("regex");
         if no.is_match(&t) {
             return Some(false);
         }
@@ -2059,12 +2066,13 @@ impl Bubble {
                 return; // its own voice coming back through the microphone
             }
             // a permission question waiting for a spoken yes or no
-            if self.ask_by != "screen"
-                && let Some((_, _, reply, _)) = self.ask.clone()
+            // a spoken yes or no answers it whatever "Ask before risky steps" is set to
+            if let Some((_, _, reply, _)) = self.ask.clone()
                 && let Some(yes) = Self::yes_no(&t)
             {
                 let _ = reply.send(yes);
                 self.ask = None;
+                self.answered_at = Some(Instant::now());
                 self.last_talk = Instant::now();
                 self.action = match (yes, self.arabic) {
                     (true, false) => "Allowed. Doing it now.".into(),
@@ -2770,7 +2778,7 @@ impl Bubble {
     /// Zahra's permission card: the app's dark style, the question, "Don't allow" and "Allow", and
     /// your pointer gliding between the two buttons with a soft trail (it goes to the one you hover).
     /// Returns the answer once a button is clicked.
-    fn ask_card(&mut self, ui: &mut egui::Ui, card: egui::Rect, title: &str, body: &str, from: Pos2) -> Option<bool> {
+    fn ask_card(&mut self, ui: &mut egui::Ui, card: egui::Rect, title: &str, body: &str, from: Pos2, since: Instant) -> Option<bool> {
         let t = self.t0.elapsed().as_secs_f32();
         let p = ui.painter().clone();
         // card
@@ -2812,8 +2820,9 @@ impl Bubble {
         let bh = 34.0;
         let no_r = egui::Rect::from_min_size(Pos2::new(card.left() + pad, card.bottom() - pad - bh), Vec2::new(138.0, bh));
         let yes_r = egui::Rect::from_min_size(Pos2::new(card.right() - pad - 138.0, card.bottom() - pad - bh), Vec2::new(138.0, bh));
-        let no = ui.interact(no_r, ui.id().with("ask-no"), egui::Sense::click());
-        let yes = ui.interact(yes_r, ui.id().with("ask-yes"), egui::Sense::click());
+        // click_and_drag: a press and release on the button counts even if the mouse moved a little
+        let no = ui.interact(no_r, ui.id().with("ask-no"), egui::Sense::click_and_drag());
+        let yes = ui.interact(yes_r, ui.id().with("ask-yes"), egui::Sense::click_and_drag());
         let press = |r: &egui::Response| if r.is_pointer_button_down_on() { 0.96 } else { 1.0 };
         // Don't allow: the safe default, outlined
         let nr = egui::Rect::from_center_size(no_r.center(), no_r.size() * press(&no));
@@ -2851,10 +2860,15 @@ impl Bubble {
             let r = egui::Rect::from_min_size(next + Vec2::new(0.0, bob), Vec2::new(w, h));
             p.image(tex.id(), r, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
-        if yes.clicked() {
+        // a card that just appeared ignores clicks for a moment: a click meant for the card before
+        // it (or a double click) must not answer this one
+        if since.elapsed() < Duration::from_millis(600) {
+            return None;
+        }
+        if yes.clicked() || (yes.drag_stopped() && yes.hovered()) {
             return Some(true);
         }
-        if no.clicked() {
+        if no.clicked() || (no.drag_stopped() && no.hovered()) {
             return Some(false);
         }
         None
@@ -3284,6 +3298,17 @@ impl Bubble {
                     if let Some(v) = choice(ui, "speak", "Answer with", self.speak, &[(false, "Text on the desktop", ""), (true, "Voice", "")]) {
                         self.set_speak(v);
                     }
+                    if self.speak || self.ask_by != "screen" {
+                        let modern = crate::voice::MODERN.load(Ordering::SeqCst);
+                        if let Some(v) = choice(ui, "talkvoice", "Talking voice", modern, &[
+                            (true, "Microsoft voices", "Clearer and more natural, with Egyptian Arabic (Hoda) and Arabic (Naayf)"),
+                            (false, "Windows basic", "The classic Windows voices: on many PCs English only"),
+                        ]) {
+                            crate::voice::MODERN.store(v, Ordering::SeqCst);
+                            self.save_place();
+                            self.voice.say(if self.arabic { "ده صوتي دلوقتي." } else { "This is how I sound now." });
+                        }
+                    }
                     if let Some(v) = choice(ui, "speed", "Speed", self.careful, &[(false, "Fast", "Little thinking before each step: quickest"), (true, "Careful", "Thinks more before each step: slower, fewer mistakes on hard tasks")]) {
                         self.careful = v;
                         self.save_place();
@@ -3612,9 +3637,10 @@ impl eframe::App for Bubble {
                     let r = self.beside(orb, size);
                     let card = egui::Rect::from_min_size(Pos2::new(r.left().clamp(0.0, (self.win.x - size.x).max(0.0)), r.top()), size);
                     shapes.push((card, 16.0));
-                    if let Some(yes) = self.ask_card(ui, card, &title, &body, orb.center()) {
+                    if let Some(yes) = self.ask_card(ui, card, &title, &body, orb.center(), since) {
                         let _ = reply.send(yes);
                         self.ask = None;
+                        self.answered_at = Some(Instant::now());
                         self.caption = if yes { "Allowed.".into() } else { "Not allowed: she will ask you what to do.".into() };
                     }
                     ui.ctx().request_repaint();
@@ -3631,14 +3657,21 @@ impl eframe::App for Bubble {
                     None => self.caption = format!("Zahra is up to date (version {}).", crate::update::current()),
                 }
             }
-            if self.ask.is_none() && self.update_card && !self.menu && let Some(r) = self.update.clone() {
+            // the update card waits until she is idle and a moment has passed since a permission answer,
+            // so it never appears under a click meant for "Allow"
+            let idle = !self.claude_running && self.state != State::Working && self.answered_at.is_none_or(|t| t.elapsed() > Duration::from_secs(3));
+            if !self.update_card || !idle {
+                self.update_since = None;
+            }
+            if self.ask.is_none() && self.update_card && idle && !self.menu && let Some(r) = self.update.clone() {
+                let since = *self.update_since.get_or_insert_with(Instant::now);
                 let size = Vec2::new(330.0, 168.0);
                 let rr = self.beside(orb, size);
                 let card = egui::Rect::from_min_size(Pos2::new(rr.left().clamp(0.0, (self.win.x - size.x).max(0.0)), rr.top()), size);
                 shapes.push((card, 16.0));
                 self.card_labels = ("Later".into(), "Update now".into());
                 let body = format!("Version {} is ready (you have {}). She closes for a moment, updates and opens again.", r.version, crate::update::current());
-                let got = self.ask_card(ui, card, &format!("Zahra {} is out", r.version), &body, orb.center());
+                let got = self.ask_card(ui, card, &format!("Zahra {} is out", r.version), &body, orb.center(), since);
                 self.card_labels = ("Don\u{2019}t allow".into(), "Allow".into());
                 if let Some(yes) = got {
                     self.update_card = false;
@@ -4028,5 +4061,21 @@ mod wake_tests {
         assert!(Bubble::sleep_phrase("بطلي تشتغلي"));
         assert!(!Bubble::sleep_phrase("وقفي كل حاجة"));
         assert!(!Bubble::sleep_phrase("stop"));
+    }
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use super::Bubble;
+
+    #[test]
+    fn spoken_answers() {
+        for y in ["موافق على الصلاحية إنها تقفل والّا تمسح", "آه", "ايوه اعمليها", "تمام", "yes", "okay go ahead", "allow it"] {
+            assert_eq!(Bubble::yes_no(y), Some(true), "{y}");
+        }
+        for n in ["لأ", "لا متعمليش", "مش موافق", "مش عايز", "no", "don't allow it", "no, don't"] {
+            assert_eq!(Bubble::yes_no(n), Some(false), "{n}");
+        }
+        assert_eq!(Bubble::yes_no("what time is it"), None);
     }
 }

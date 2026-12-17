@@ -98,7 +98,7 @@ See the [step-by-step guide](#connect-a-model-provider) below. Your keys stay in
 
 ### She asks before risky steps
 
-Before something that can't be undone, such as sending a message or deleting files, she asks you. Answer on screen with **Allow / Don't allow**, by voice ("yes" / "no", or «آه» / «لأ»), or both.
+Before something that can't be undone, such as sending a message or deleting files, she asks you. Click **Allow / Don't allow**, or just say it: "yes" / "no", «آه» / «موافق» / «لأ» / «مش موافق». A spoken answer works whenever a card is showing. A new card ignores clicks for a moment, so a double click can never answer the next question by mistake.
 
 <p align="center"><img src="docs/media/ask-card.png" alt="A card asking: Allow Send?" width="420"></p>
 
@@ -110,7 +110,7 @@ Right-click the bubble or the tray icon for settings: the brain she uses, how sh
 
 ### She keeps herself up to date
 
-When a new version is out, a card appears beside the bubble. Choose **Update now** and she closes, updates and opens again.
+When a new version is out, a card appears beside the bubble once she is idle. Choose **Update now** and she closes, updates and opens again. An update only replaces the app (about 10 MB); it never downloads voice or models.
 
 <p align="center"><img src="docs/media/update-card.png" alt="A card saying a new version of Zahra is out, with Later and Update now" width="420"></p>
 
@@ -150,6 +150,11 @@ Both ask before risky steps such as sending messages or deleting files.
 1. Download `Zahra-x.y.z-Setup.exe` from the [latest release](https://github.com/4ls4mi/Zahra-Dive/releases/latest).
 2. Run it. It installs for your user only, so no admin rights are needed.
 3. Keep **Set up voice** ticked so she can hear you. It installs Python 3.12 if needed, faster-whisper and the Whisper large-v3-turbo model (about 1.6 GB, once).
+4. **Already have Whisper or FCC?** (for example from ALSAMI AI Code Studio) The installer asks for their folders and links Zahra to them, so nothing is downloaded or copied:
+   - **Whisper folder**: the one that holds `venv` and `models\large-v3-turbo` (in the Studio: `tools\whisper-fast`).
+   - **FCC folder**: the one that holds `.venv\Scripts\fcc-server.exe` (in the Studio: `free-claude-code`).
+
+   Leave a box empty to download that part. To change it later, run **Zahra - use voice and model files I already have** from the Start menu. Uninstalling Zahra only removes the links, never the folders they point to.
 
 ### What she needs
 
@@ -211,6 +216,7 @@ Open the menu and pick **Hears**. Choose only the languages you speak: with fewe
 
 - **Brain**: Claude models, and every model you connect in **Add a model provider…**.
 - **Answer with**: text on the desktop, her voice, or both.
+- **Talking voice**: **Microsoft voices** (clearer and more natural, with Egyptian Arabic "Hoda" and Arabic "Naayf") or **Windows basic** (the classic voices, English only on many PCs). Both are built into Windows; nothing is downloaded.
 - **Speed**: fast or careful.
 - **Hears**: the languages she listens for. Fewer languages are quicker and get mixed up less.
 - **Reacts to**: any speech, or only when you say her name.
@@ -231,6 +237,8 @@ Open the menu and pick **Hears**. Choose only the languages you speak: with fewe
 
 | Problem | Fix |
 |---|---|
+| "Voice is not set up" | If Whisper is already on your PC, run **Zahra - use voice and model files I already have** from the Start menu and choose its folder. Otherwise run **Zahra - set up voice**. |
+| Arabic answers are read in an English voice | Set **Talking voice** to **Microsoft voices**. To add more voices: Windows Settings › Time & language › Speech › Add voices. |
 | She doesn't hear me | Check **Listen with the microphone** in the menu and Windows' microphone privacy settings. If voice wasn't set up, run **Zahra - set up voice** from the Start menu. |
 | "Model providers are not installed" | Run **Zahra - set up model providers** from the Start menu, then try again. |
 | "None connected yet" under Brain | Add a provider on FCC's page, pick it in **Model Config**, then **Refresh the model lists**. |

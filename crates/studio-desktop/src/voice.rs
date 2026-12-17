@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One event from live Whisper.
 #[derive(Debug, Clone)]
@@ -108,12 +108,23 @@ impl Drop for Mic {
     }
 }
 
-/// Where Studio's Whisper lives.
+/// Where Whisper lives: her own `tools\whisper-fast`, else the one ALSAMI AI Code Studio already
+/// installed on this PC (nothing is downloaded twice). The script is always her own.
 pub fn whisper_paths(root: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
-    let py = root.join("tools").join("whisper-fast").join("venv").join("Scripts").join("python.exe");
-    let model = root.join("tools").join("whisper-fast").join("models").join("large-v3-turbo");
     let script = root.join("app").join("whisper_live.py");
-    (py.is_file() && model.is_dir() && script.is_file()).then_some((py, model, script))
+    if !script.is_file() {
+        return None;
+    }
+    let homes = std::iter::once(root.to_path_buf()).chain(studio_core::paths::Paths::studio_root());
+    for home in homes {
+        let wf = home.join("tools").join("whisper-fast");
+        let py = wf.join("venv").join("Scripts").join("python.exe");
+        let model = wf.join("models").join("large-v3-turbo");
+        if py.is_file() && model.join("model.bin").is_file() {
+            return Some((py, model, script));
+        }
+    }
+    None
 }
 
 /// Live Whisper on the default microphone: events arrive on the returned receiver.
@@ -131,7 +142,7 @@ impl Ear {
     /// `fast`: short commands for the orb. A phrase ends as soon as you pause, and the running
     /// speech server transcribes it (well under a second), instead of a second model copy.
     pub fn start_with(root: &Path, fast: bool, wake: impl Fn() + Send + 'static) -> anyhow::Result<(Self, mpsc::Receiver<Heard>)> {
-        let (py, model, script) = whisper_paths(root).ok_or_else(|| anyhow::anyhow!("Voice is not set up on this PC (tools\\whisper-fast is missing)."))?;
+        let (py, model, script) = whisper_paths(root).ok_or_else(|| anyhow::anyhow!("Voice is not set up. In the Start menu, run \u{201C}Zahra - use voice and model files I already have\u{201D} if you have Whisper, or \u{201C}Zahra - set up voice\u{201D} to download it."))?;
         let mut cmd = Command::new(py);
         cmd.arg("-I").arg(script).arg(model).arg(languages());
         // the language you are speaking now comes first in this file: the recognizer sticks with it
@@ -201,7 +212,68 @@ enum Say {
     Quiet,
 }
 
-/// Windows speech (SAPI SpVoice) on its own thread; `speaking()` is true while it reads aloud.
+/// Which Windows voice reads her answers: the modern Microsoft voices (Windows 10/11, with
+/// Egyptian Arabic "Hoda" and natural-sounding English) or the basic SAPI voices.
+pub static MODERN: AtomicBool = AtomicBool::new(true);
+
+/// The modern Microsoft voices (Windows.Media.SpeechSynthesis), played with a MediaPlayer.
+struct Modern {
+    synth: windows::Media::SpeechSynthesis::SpeechSynthesizer,
+    player: windows::Media::Playback::MediaPlayer,
+    since: Option<Instant>,
+}
+
+impl Modern {
+    fn new() -> windows::core::Result<Self> {
+        Ok(Self { synth: windows::Media::SpeechSynthesis::SpeechSynthesizer::new()?, player: windows::Media::Playback::MediaPlayer::new()?, since: None })
+    }
+
+    /// Arabic text gets an Arabic voice (Egyptian first), other text an English one.
+    fn pick(&self, text: &str) {
+        use windows::Media::SpeechSynthesis::SpeechSynthesizer;
+        let arabic = text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
+        let want: &[&str] = if arabic { &["ar-EG", "ar-"] } else { &["en-US", "en-GB", "en-"] };
+        let Ok(all) = SpeechSynthesizer::AllVoices() else { return };
+        let voices: Vec<_> = all.into_iter().collect();
+        for w in want {
+            if let Some(v) = voices.iter().find(|v| v.Language().map(|l| l.to_string().starts_with(w)).unwrap_or(false)) {
+                let _ = self.synth.SetVoice(v);
+                return;
+            }
+        }
+    }
+
+    fn say(&mut self, text: &str) -> windows::core::Result<()> {
+        use windows::core::Interface;
+        self.pick(text);
+        let stream = self.synth.SynthesizeTextToStreamAsync(&windows::core::HSTRING::from(text))?.join()?;
+        let kind = stream.ContentType()?;
+        let ras: windows::Storage::Streams::IRandomAccessStream = stream.cast()?;
+        let src = windows::Media::Core::MediaSource::CreateFromStream(&ras, &kind)?;
+        self.player.SetSource(&src)?;
+        self.player.Play()?;
+        self.since = Some(Instant::now());
+        Ok(())
+    }
+
+    fn quiet(&mut self) {
+        let _ = self.player.Pause();
+        self.since = None;
+    }
+
+    fn talking(&mut self) -> bool {
+        use windows::Media::Playback::MediaPlaybackState;
+        let Some(t) = self.since else { return false };
+        let st = self.player.PlaybackSession().and_then(|s| s.PlaybackState()).unwrap_or(MediaPlaybackState::None);
+        let on = st == MediaPlaybackState::Playing || st == MediaPlaybackState::Opening || st == MediaPlaybackState::Buffering || t.elapsed() < Duration::from_millis(700);
+        if !on {
+            self.since = None;
+        }
+        on
+    }
+}
+
+/// Windows speech on its own thread; `speaking()` is true while it reads aloud.
 #[derive(Clone)]
 pub struct Voice {
     tx: mpsc::Sender<Say>,
@@ -219,28 +291,54 @@ impl Voice {
                 use windows::Win32::Media::Speech::*;
                 use windows::Win32::System::Com::*;
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                let voice: Option<ISpVoice> = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok();
+                let basic: Option<ISpVoice> = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok();
+                let mut modern: Option<Modern> = None;
+                let basic_quiet = |v: &ISpVoice| {
+                    let empty = [0u16];
+                    let _ = v.Speak(windows::core::PCWSTR(empty.as_ptr()), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None);
+                };
                 loop {
                     let msg = rx.recv_timeout(Duration::from_millis(150));
-                    if let Some(v) = &voice {
-                        match msg {
-                            Ok(Say::Text(t)) => {
-                                let w: Vec<u16> = t.encode_utf16().chain(std::iter::once(0)).collect();
-                                let _ = v.Speak(windows::core::PCWSTR(w.as_ptr()), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0 | SPF_IS_NOT_XML.0) as u32, None);
+                    match msg {
+                        Ok(Say::Text(t)) => {
+                            // one voice at a time: the other one stops
+                            let mut done = false;
+                            if MODERN.load(Ordering::SeqCst) {
+                                if let Some(b) = &basic {
+                                    basic_quiet(b);
+                                }
+                                if modern.is_none() {
+                                    modern = Modern::new().ok();
+                                }
+                                done = modern.as_mut().map(|m| m.say(&t).is_ok()).unwrap_or(false);
                             }
-                            Ok(Say::Quiet) => {
-                                let empty = [0u16];
-                                let _ = v.Speak(windows::core::PCWSTR(empty.as_ptr()), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None);
+                            if !done {
+                                if let Some(m) = modern.as_mut() {
+                                    m.quiet();
+                                }
+                                if let Some(v) = &basic {
+                                    let w: Vec<u16> = t.encode_utf16().chain(std::iter::once(0)).collect();
+                                    let _ = v.Speak(windows::core::PCWSTR(w.as_ptr()), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0 | SPF_IS_NOT_XML.0) as u32, None);
+                                }
                             }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                            Err(mpsc::RecvTimeoutError::Timeout) => {}
                         }
-                        let mut st = SPVOICESTATUS::default();
-                        let ok = v.GetStatus(&mut st, std::ptr::null_mut()).is_ok();
-                        flag.store(ok && st.dwRunningState == 2, Ordering::SeqCst);
-                    } else if matches!(msg, Err(mpsc::RecvTimeoutError::Disconnected)) {
-                        break;
+                        Ok(Say::Quiet) => {
+                            if let Some(m) = modern.as_mut() {
+                                m.quiet();
+                            }
+                            if let Some(v) = &basic {
+                                basic_quiet(v);
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
+                    let mut on = modern.as_mut().map(|m| m.talking()).unwrap_or(false);
+                    if let Some(v) = &basic {
+                        let mut st = SPVOICESTATUS::default();
+                        on |= v.GetStatus(&mut st, std::ptr::null_mut()).is_ok() && st.dwRunningState == 2;
+                    }
+                    flag.store(on, Ordering::SeqCst);
                 }
             })
             .ok();
@@ -468,5 +566,32 @@ mod tests {
         // The voice itself says "stop": it does not count.
         assert!(heard_stop("stop", "Press stop to end the timer").is_none());
         assert!(heard_stop("hello there", "").is_none());
+    }
+}
+
+#[cfg(test)]
+mod talk_tests {
+    /// The modern Microsoft voices turn Arabic and English text into audio (nothing is played).
+    #[test]
+    fn microsoft_voices_speak_arabic_and_english() {
+        use windows::Media::SpeechSynthesis::SpeechSynthesizer;
+        let Ok(all) = SpeechSynthesizer::AllVoices() else { return };
+        let langs: Vec<String> = all.into_iter().filter_map(|v| v.Language().ok()).map(|l| l.to_string()).collect();
+        if langs.is_empty() {
+            return; // a PC without voices (a build server)
+        }
+        let m = super::Modern::new().expect("synthesizer");
+        for text in ["تمام، بعملها دلوقتي.", "Okay, doing it now."] {
+            m.pick(text);
+            let lang = m.synth.Voice().and_then(|v| v.Language()).map(|l| l.to_string()).unwrap_or_default();
+            if text.starts_with('O') {
+                assert!(lang.starts_with("en"), "{lang}");
+            } else if langs.iter().any(|l| l.starts_with("ar")) {
+                assert!(lang.starts_with("ar"), "{lang}");
+            }
+            let stream = m.synth.SynthesizeTextToStreamAsync(&windows::core::HSTRING::from(text)).unwrap().join().unwrap();
+            assert!(stream.Size().unwrap() > 1000, "no audio for {text}");
+        }
+        println!("voices: {langs:?}");
     }
 }

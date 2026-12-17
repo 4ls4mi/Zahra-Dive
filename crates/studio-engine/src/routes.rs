@@ -585,8 +585,11 @@ fn fcc() -> String {
 
 /// Zahra's own copy of Free Claude Code (installed by her setup), or the Studio's.
 fn fcc_exe(app: &Arc<App>) -> Option<std::path::PathBuf> {
-    [app.paths.root.join("tools").join("fcc"), app.paths.root.join("free-claude-code")]
+    // her own copy, else the one ALSAMI AI Code Studio already installed on this PC
+    let studio = studio_core::paths::Paths::studio_root().map(|r| r.join("free-claude-code"));
+    [Some(app.paths.root.join("tools").join("fcc")), Some(app.paths.root.join("free-claude-code")), studio]
         .into_iter()
+        .flatten()
         .map(|d| d.join(".venv").join("Scripts").join("fcc-server.exe"))
         .find(|p| p.is_file())
 }
