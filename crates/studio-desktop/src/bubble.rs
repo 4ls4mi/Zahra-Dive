@@ -3232,7 +3232,7 @@ impl Bubble {
                             close_drops(ui);
                         }
                         let no_fcc = alone && self.route["fcc"].as_bool() == Some(false);
-                        let rows: Vec<(&str, &str, &str, &str)> = if alone {
+                        let mut rows: Vec<(&str, &str, &str, &str)> = if alone {
                             vec![
                                 ("claude", "Claude (your sign-in)", "claude_models", "Claude Code is not set up"),
                                 ("cloud", "Your models (through FCC)", "cloud_models", if no_fcc { "Not installed: run the installer, tick Model providers" } else { "None connected yet" }),
@@ -3244,6 +3244,11 @@ impl Bubble {
                                 ("cloud", "Cloud through FCC", "cloud_models", "None connected yet"),
                             ]
                         };
+                        // the group in use first, so its models show without scrolling
+                        if let Some(i) = rows.iter().position(|r| r.0 == self.brain) {
+                            let r = rows.remove(i);
+                            rows.insert(0, r);
+                        }
                         for (b, title, key, empty) in rows {
                             let models = self.route[key].as_array().cloned().unwrap_or_default();
                             ui.label(RichText::new(title).size(11.5).color(theme::muted()).strong());

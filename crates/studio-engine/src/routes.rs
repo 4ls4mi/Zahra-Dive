@@ -233,9 +233,9 @@ async fn post(app: &Arc<App>, path: &str, uri: &Uri, headers: &HeaderMap, raw: B
         let r = if fcc_exe(app).is_none() {
             json!({"ok": false, "error": "Model providers are not installed. Run the Zahra installer again and tick \u{201C}Model providers (FCC)\u{201D}."})
         } else if ensure_fcc(app).await {
-            json!({"ok": true, "url": "http://127.0.0.1:8082/admin"})
+            json!({"ok": true, "url": format!("{}/admin", fcc())})
         } else {
-            json!({"ok": false, "error": "FCC did not start on port 8082. Try again in a moment."})
+            json!({"ok": false, "error": format!("FCC did not start on port {}. Try again in a moment.", fcc_port())})
         };
         return Ok(Some(ok(r)));
     }
@@ -574,7 +574,14 @@ async fn session_action(app: &Arc<App>, sess: &Arc<Session>, act: &str, body: &V
     }
 }
 
-const FCC: &str = "http://127.0.0.1:8082";
+/// FCC's port: 8082, or ZAHRA_FCC_PORT (for a second copy, tests and screenshots).
+fn fcc_port() -> u16 {
+    std::env::var("ZAHRA_FCC_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8082)
+}
+
+fn fcc() -> String {
+    format!("http://127.0.0.1:{}", fcc_port())
+}
 
 /// Zahra's own copy of Free Claude Code (installed by her setup), or the Studio's.
 fn fcc_exe(app: &Arc<App>) -> Option<std::path::PathBuf> {
@@ -586,14 +593,15 @@ fn fcc_exe(app: &Arc<App>) -> Option<std::path::PathBuf> {
 
 async fn fcc_admin(path: &str, secs: u64) -> Option<Value> {
     let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(secs)).build().ok()?;
-    let r = client.get(format!("{FCC}/admin/api{path}")).header("Origin", FCC).send().await.ok()?;
+    let base = fcc();
+    let r = client.get(format!("{base}/admin/api{path}")).header("Origin", base.as_str()).send().await.ok()?;
     if !r.status().is_success() {
         return None;
     }
     r.json::<Value>().await.ok()
 }
 
-/// Start FCC (port 8082) when it is not running. Its own settings (~/.fcc) stay its own: only the
+/// Start FCC (port 8082 unless ZAHRA_FCC_PORT says otherwise) when it is not running. Its own settings (~/.fcc) stay its own: only the
 /// address and "do not open a browser" are given, for this run.
 async fn ensure_fcc(app: &Arc<App>) -> bool {
     if fcc_admin("/status", 2).await.is_some() {
@@ -601,7 +609,7 @@ async fn ensure_fcc(app: &Arc<App>) -> bool {
     }
     let Some(exe) = fcc_exe(app) else { return false };
     let mut cmd = tokio::process::Command::new(&exe);
-    cmd.env("HOST", "127.0.0.1").env("PORT", "8082").env("FCC_OPEN_BROWSER", "false")
+    cmd.env("HOST", "127.0.0.1").env("PORT", fcc_port().to_string()).env("FCC_OPEN_BROWSER", "false")
         .current_dir(exe.parent().unwrap_or(&app.paths.root))
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     crate::winproc::no_window(&mut cmd);
@@ -633,7 +641,14 @@ async fn fcc_models() -> Vec<Value> {
             let title = match provider {
                 "openai" => "ChatGPT".to_string(),
                 "anthropic" => "Anthropic".to_string(),
-                "openrouter" => "OpenRouter".to_string(),
+                "openrouter" | "open_router" => "OpenRouter".to_string(),
+                "openai_api" | "openai_chat" | "openai_responses" => "OpenAI".to_string(),
+                "openai_codex" => "ChatGPT (Codex)".to_string(),
+                "deepseek" => "DeepSeek".to_string(),
+                "github_copilot" => "GitHub Copilot".to_string(),
+                "google_openai" => "Google".to_string(),
+                "alibaba_cloud" => "Alibaba Cloud".to_string(),
+                "opencode" => "OpenCode".to_string(),
                 "nvidia_nim" => "NVIDIA NIM".to_string(),
                 "lmstudio" => "LM Studio".to_string(),
                 "llamacpp" => "llama.cpp".to_string(),
@@ -663,7 +678,7 @@ async fn zahra_route(app: &Arc<App>, body: &Value) -> Value {
     let has_fcc = fcc_exe(app).is_some();
     // the model list needs FCC running: start it when she is set to use it (or it already runs)
     let clouds = if has_fcc && (want != "claude" || fcc_admin("/status", 1).await.is_some()) && ensure_fcc(app).await { fcc_models().await } else { Vec::new() };
-    let base = json!({"endpoint": "http://127.0.0.1:8082/v1", "key": "studio-fcc", "cloud_models": clouds, "chatgpt_models": [],
+    let base = json!({"endpoint": format!("{}/v1", fcc()), "key": "studio-fcc", "cloud_models": clouds, "chatgpt_models": [],
                       "claude_models": claudes, "runner": "deskdive", "standalone": true, "fcc": has_fcc});
     let with = |extra: Value| {
         let mut b = base.clone();

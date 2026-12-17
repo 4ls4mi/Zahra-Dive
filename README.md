@@ -1,4 +1,4 @@
-# Zahra: an AI voice assistant app that uses your Windows PC for you
+# Zahra Dive: an AI voice assistant app that uses your Windows PC for you
 
 > A free, open-source Windows app, and an alternative to ChatGPT Skydive: talk to her, and she does the work on your PC.
 
@@ -11,7 +11,19 @@ She works **in the background**. Your mouse and keyboard stay yours, and her own
   <img src="docs/media/window-resize.gif" alt="Zahra resizing, moving and snapping a window, with her pointer grabbing the corner" width="560">
 </p>
 
-**[Download the latest installer](https://github.com/4ls4mi/Zahra-Dive/releases/latest)** · [What she can do](#what-she-can-do) · [Any AI model](#use-any-ai-model) · [How she compares](#how-she-compares) · [Guide](#guide) · [Build from source](#build-from-source)
+**[Download the latest installer](https://github.com/4ls4mi/Zahra-Dive/releases/latest)** · [Quick start](#quick-start) · [What she can do](#what-she-can-do) · [Any AI model](#use-any-ai-model) · [How she compares](#how-she-compares) · [Guides](#guides) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting) · [Build from source](#build-from-source)
+
+---
+
+## Quick start
+
+1. **Download** `Zahra-x.y.z-Setup.exe` from the [latest release](https://github.com/4ls4mi/Zahra-Dive/releases/latest) and run it. It installs for your user only, so no admin rights are needed.
+2. **Pick what to set up.** Keep **voice** ticked so she can hear you, and **Model providers** if you want to use models other than Claude.
+
+   <p align="center"><img src="docs/media/installer-options.png" alt="The installer's options: set up voice, model providers (FCC), desktop shortcut, start with Windows" width="700"></p>
+
+3. **Give her a brain.** Either install [Claude Code](https://docs.claude.com/en/docs/claude-code) and sign in, or [connect any model](#use-any-ai-model) through the built-in model providers.
+4. **Click the bubble** (or say **"Zahra, come to me"**) and tell her what to do.
 
 ---
 
@@ -27,11 +39,32 @@ Everything she shows follows your language too, including the label under the bu
 
 Speech recognition is Whisper large-v3-turbo running **on your own PC**, on your graphics card if you have one. Your voice is not uploaded.
 
+The bubble shows what she is doing at a glance: it ripples while she listens, and its label says each step while she works, in your language.
+
+<p align="center">
+  <img src="docs/media/orb-hear.gif" alt="The bubble rippling while Zahra listens" width="260">
+  <img src="docs/media/orb-work.gif" alt="The bubble at work, with an English label" width="300">
+  <img src="docs/media/orb-workar.gif" alt="The bubble at work, with an Arabic label" width="300">
+</p>
+
+| The bubble | Means |
+|---|---|
+| Still and grey, label "Stopped" | She is off. Click it or say her name. |
+| Rippling | She is listening to you. |
+| Glowing, with a label | She is working. The label says the step: "Opening Chrome", "Clicking Save"… |
+| A card beside it | She is asking you something, or a new version is ready. |
+
 ### She uses your PC without taking your mouse
 
 Zahra clicks, types, scrolls, presses keys and drags **in the background**, inside the app she is working on. You can keep working, browsing or watching a video meanwhile. Her own pointer flies to each spot and shows every action: a ripple for a click, a box for a drag, a squeeze for a key press.
 
 <p align="center"><img src="docs/media/cursor-actions.gif" alt="Zahra's pointer clicking, dragging a selection, typing and scrolling" width="640"></p>
+
+### She types in any language
+
+She types Arabic, English or any other language straight into the app, **whatever your keyboard layout is set to**. No switching layouts, no gibberish: the text arrives exactly as she wrote it, joined and right to left for Arabic.
+
+<p align="center"><img src="docs/media/typing-arabic.gif" alt="Arabic and English typed into a notes window, word by word" width="640"></p>
 
 ### Windows: resize, move, snap, maximize
 
@@ -47,14 +80,21 @@ To explain something, point at a button or just for fun, she draws right on the 
 
 ### Use any AI model
 
-Zahra comes with **[Free Claude Code](https://github.com/Alishahryar1/free-claude-code)** (FCC), a small local server that connects her to almost any AI provider. Nothing else needs to be installed.
+Zahra comes with **[Free Claude Code](https://github.com/Alishahryar1/free-claude-code)** (FCC), a small local server that connects her to **more than 60 AI providers**. It is built in: you don't need any other app.
 
-1. Install Zahra with **Model providers (FCC)** ticked. If you skipped it, run **Zahra - set up model providers** from the Start menu.
-2. Right-click the bubble, open **Brain**, and choose **Add a model provider…**. FCC's own page opens in your browser.
-3. Add an API key (OpenAI, Gemini, OpenRouter, NVIDIA NIM, Anthropic…), sign in with a subscription, or point it at a model on your PC (Ollama, LM Studio, llama.cpp, any OpenAI-compatible server).
-4. Back in **Brain**, choose **Refresh the model lists** and pick the model under **Your models (through FCC)**.
+<p align="center">
+  <img src="docs/media/brain-models.png" alt="The Brain menu listing models connected through FCC: DeepSeek, Gemini, LM Studio, OpenRouter, with an Add a model provider button" width="300">
+  <img src="docs/media/fcc-providers.png" alt="FCC's Providers page with Connect and Configure buttons for each provider" width="520">
+</p>
 
-Your keys stay in FCC's settings on your PC (`%USERPROFILE%\.fcc`). Zahra never sees them.
+| Kind | Examples | What you need |
+|---|---|---|
+| Sign in with a subscription | OpenAI / ChatGPT, GitHub Copilot | Click **Connect** and sign in |
+| Cloud API key | OpenAI, Gemini, Anthropic, OpenRouter, DeepSeek, Groq, Mistral, xAI, NVIDIA NIM, Together, Fireworks, Cerebras, Qwen Cloud, Kimi… | Paste the key under **Configure** |
+| Models on your PC | Ollama, LM Studio, llama.cpp | The app running on your PC |
+| Anything else | Any OpenAI-compatible server | Its address and key |
+
+See the [step-by-step guide](#connect-a-model-provider) below. Your keys stay in FCC's settings on your PC (`%USERPROFILE%\.fcc`); Zahra never sees them.
 
 ### She asks before risky steps
 
@@ -121,7 +161,9 @@ Both ask before risky steps such as sending messages or deleting files.
 
 ---
 
-## Guide
+## Guides
+
+### Everyday use
 
 | You want to | Do this |
 |---|---|
@@ -144,7 +186,28 @@ Both ask before risky steps such as sending messages or deleting files.
 - "Draw an arrow to the Save button."
 - "Find the biggest files in my Downloads folder."
 
-**Settings**
+### Connect a model provider
+
+1. **Set up model providers once.** If you ticked **Model providers (FCC)** in the installer, it is done. If not, open the Start menu and run **Zahra - set up model providers**. It downloads Python 3.14 and FCC's packages (about 400 MB) into Zahra's own folder, so nothing else on your PC changes.
+2. **Open the providers page.** Right-click the bubble, open **Brain**, and click **Add a model provider…**. FCC starts by itself and its page opens in your browser at `http://127.0.0.1:8082/admin`.
+3. **Add a provider.**
+   - *Subscription*: click **Connect** next to OpenAI / ChatGPT or GitHub Copilot and sign in.
+   - *API key*: click **Configure** next to the provider, paste the key, then **Apply** at the bottom.
+   - *Model on your PC*: start Ollama or LM Studio first, then **Configure** it on the page (the usual address is filled in).
+4. **Choose the model.** Open **Model Config** on the same page and pick the model under **Default Model**. You can set different models for the Opus, Sonnet and Haiku slots; each one shows up in Zahra's list.
+5. **Pick it in Zahra.** Back in the bubble's menu, click **Refresh the model lists**, open **Brain** and pick the model under **Your models (through FCC)**.
+
+### Use a free local model (no account)
+
+1. Install [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai) and download a model that handles tools well, for example a Qwen 3 model.
+2. Keep it running, then follow [Connect a model provider](#connect-a-model-provider) and choose **Ollama** or **LM Studio**.
+3. Everything, from your voice to the model, now stays on your PC. Bigger models are slower but make fewer mistakes; set **Speed** to **Careful** for hard tasks.
+
+### Change the languages she hears
+
+Open the menu and pick **Hears**. Choose only the languages you speak: with fewer languages she understands faster and mixes them up less. She always answers in the language you used.
+
+### Settings
 
 - **Brain**: Claude models, and every model you connect in **Add a model provider…**.
 - **Answer with**: text on the desktop, her voice, or both.
@@ -152,6 +215,29 @@ Both ask before risky steps such as sending messages or deleting files.
 - **Hears**: the languages she listens for. Fewer languages are quicker and get mixed up less.
 - **Reacts to**: any speech, or only when you say her name.
 - **Ask before risky steps**: on screen, by voice, or both.
+
+---
+
+## Privacy
+
+- **Your voice** is turned into text on your PC by Whisper. No audio leaves your PC.
+- **Screenshots** of the window she works on go only to the brain you picked: Claude, the provider you connected, or a model on your own PC.
+- **API keys** stay in FCC's settings on your PC (`%USERPROFILE%\.fcc`). Zahra never reads or sends them.
+- **No accounts, no telemetry.** Besides the brain you picked, Zahra only connects to GitHub, to check for a new version. Setup downloads its parts once (Python packages, the speech model, FCC).
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| She doesn't hear me | Check **Listen with the microphone** in the menu and Windows' microphone privacy settings. If voice wasn't set up, run **Zahra - set up voice** from the Start menu. |
+| "Model providers are not installed" | Run **Zahra - set up model providers** from the Start menu, then try again. |
+| "None connected yet" under Brain | Add a provider on FCC's page, pick it in **Model Config**, then **Refresh the model lists**. |
+| "FCC did not start on port 8082" | Another program uses port 8082. Close it, or set `PORT` in `%USERPROFILE%\.fcc\.env`. |
+| A task goes wrong | Say "stop" or press **Esc**, then try smaller steps, or set **Speed** to **Careful**. |
+| She mixes up languages | Narrow **Hears** to the languages you speak. |
+| The label is hard to read | Drag the bubble away from the screen edge; the label follows. |
 
 ---
 
@@ -167,7 +253,7 @@ cargo build --release --workspace
 Installer:
 
 ```powershell
-iscc /DVersion=0.1.1 installer\zahra.iss
+iscc /DVersion=0.1.3 installer\zahra.iss
 ```
 
 The program is shared with ALSAMI AI Code Studio (`AlsamiStudio.exe`); `--deskdive` opens Zahra. The workspace has three crates:
@@ -176,13 +262,22 @@ The program is shared with ALSAMI AI Code Studio (`AlsamiStudio.exe`); `--deskdi
 - `studio-engine`: the local API on 127.0.0.1.
 - `studio-desktop`: the GPU-drawn app and the bubble (egui on wgpu), with her pointer, the window tools (`winctl.rs`) and the desktop drawings.
 
+Other folders:
+
+- `fcc/`: Free Claude Code 6.19.73, unchanged, and the exact versions of its packages (`constraints.txt`).
+- `vinput/`: the background-input tool that clicks and types without moving your mouse.
+- `scripts/`: `setup-voice.ps1` and `setup-models.ps1`, which the installer runs.
+- `installer/`: the Inno Setup script.
+
+To test a second copy beside an installed one, set `CODE_STUDIO_PORT` (her engine, default 8765) and `ZAHRA_FCC_PORT` (FCC, default 8082) to free ports.
+
 ### Releases
 
 Push a tag that matches the version in `Cargo.toml`:
 
 ```powershell
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.3
+git push origin v0.1.3
 ```
 
 GitHub Actions builds the app, makes the installer and publishes the release. Installed copies notice it within a few hours.
