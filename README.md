@@ -1,4 +1,6 @@
-# Zahra: an AI voice assistant that uses your Windows PC for you
+# Zahra: an AI voice assistant app that uses your Windows PC for you
+
+> A free, open-source Windows app, and an alternative to ChatGPT Skydive: talk to her, and she does the work on your PC.
 
 **Zahra** (زهرة, "flower") is a free, open-source desktop assistant for **Windows 10 and 11**. She lives in a small glass bubble on your screen. Tell her what you want, by voice or by typing, in **Arabic or English**, and she does it on your PC: she looks at the screen, clicks, types, scrolls, opens apps and pages, moves and resizes windows, and draws on the desktop to show you things.
 
