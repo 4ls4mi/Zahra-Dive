@@ -181,6 +181,8 @@ pub struct Bubble {
     update_card: bool,
     /// when a permission card was last answered, and when the update card first showed
     answered_at: Option<Instant>,
+    /// a card answered by voice: shown a moment longer while her pointer presses the chosen button
+    ask_closing: Option<(String, String, bool, Instant)>,
     update_since: Option<Instant>,
     /// the two buttons of the card beside the bubble (no, yes)
     card_labels: (String, String),
@@ -921,6 +923,7 @@ impl Bubble {
             update: None,
             update_card: false,
             answered_at: None,
+            ask_closing: None,
             update_since: None,
             card_labels: ("Don\u{2019}t allow".into(), "Allow".into()),
             update_fail: None,
@@ -1805,6 +1808,34 @@ impl Bubble {
         None
     }
 
+    /// A permission card is up and `t` says yes or no: answer it. True if it did.
+    fn answer_by_voice(&mut self, t: &str) -> bool {
+        let Some((title, body, reply, _)) = self.ask.clone() else { return false };
+        let Some(yes) = Self::yes_no(t) else { return false };
+        let _ = reply.send(yes);
+        self.ask_closing = Some((title, body, yes, Instant::now()));
+        self.ask = None;
+        self.answered_at = Some(Instant::now());
+        self.last_talk = Instant::now();
+        self.step_done.clear();
+        self.action = match (yes, self.arabic) {
+            (true, false) => "Allowed. Doing it now.".into(),
+            (false, false) => "Not allowed. I won\u{2019}t do it.".into(),
+            (true, true) => "تمام، بعملها دلوقتي.".into(),
+            (false, true) => "تمام، مش هعملها.".into(),
+        };
+        self.caption = self.action.clone();
+        if self.speak || self.ask_by == "voice" {
+            self.voice.say(match (yes, self.arabic) {
+                (true, false) => "Okay, doing it.",
+                (false, false) => "Okay, I won't.",
+                (true, true) => "تمام، بعملها.",
+                (false, true) => "تمام، مش هعملها.",
+            });
+        }
+        true
+    }
+
     fn go_to_sleep(&mut self) {
         self.stop_heard("stop".into());
         self.paused = false;
@@ -1950,6 +1981,11 @@ impl Bubble {
                             heard = Some(format!("\u{0}stop:{s}"));
                             break;
                         }
+                        // a permission card is up: what you say is its answer, not a new instruction
+                        if self.ask.is_some() {
+                            self.caption = format!("Heard: {}", short(&t, 120));
+                            continue;
+                        }
                         // You started talking while Claude works: stop right away and listen.
                         if self.claude_running && !self.voice.speaking() && self.interrupted.is_none() && self.step_done.is_empty() && steps.is_empty() && t.split_whitespace().count() >= 2 {
                             interrupt = true;
@@ -2067,28 +2103,7 @@ impl Bubble {
             }
             // a permission question waiting for a spoken yes or no
             // a spoken yes or no answers it whatever "Ask before risky steps" is set to
-            if let Some((_, _, reply, _)) = self.ask.clone()
-                && let Some(yes) = Self::yes_no(&t)
-            {
-                let _ = reply.send(yes);
-                self.ask = None;
-                self.answered_at = Some(Instant::now());
-                self.last_talk = Instant::now();
-                self.action = match (yes, self.arabic) {
-                    (true, false) => "Allowed. Doing it now.".into(),
-                    (false, false) => "Not allowed. I won\u{2019}t do it.".into(),
-                    (true, true) => "تمام، بعملها دلوقتي.".into(),
-                    (false, true) => "تمام، مش هعملها.".into(),
-                };
-                self.caption = self.action.clone();
-                if self.speak || self.ask_by == "voice" {
-                    self.voice.say(match (yes, self.arabic) {
-                        (true, false) => "Okay, doing it.",
-                        (false, false) => "Okay, I won't.",
-                        (true, true) => "تمام، بعملها.",
-                        (false, true) => "تمام، مش هعملها.",
-                    });
-                }
+            if self.answer_by_voice(&t) {
                 return;
             }
             if !self.step_done.is_empty() {
@@ -2160,9 +2175,16 @@ impl Bubble {
     fn poll_barge(&mut self) {
         let mut stop = None;
         let mut redirect = None;
+        let mut answer = None;
         if let Some((_, rx)) = &self.barge {
             while let Ok(ev) = rx.try_recv() {
                 match ev {
+                    Heard::Final(t) if self.ask.is_some() && Self::yes_no(&t).is_some() => {
+                        answer = Some(t);
+                        break;
+                    }
+                    // a card is up: nothing else said goes to Claude
+                    Heard::Partial(_) | Heard::Final(_) if self.ask.is_some() => {}
                     Heard::Final(t) if self.claude_running && !self.voice.speaking() && voice::heard_stop(&t, &self.spoken_now).is_none() && t.trim().chars().count() > 3 => {
                         redirect = Some(t.trim().to_string());
                         break;
@@ -2180,6 +2202,10 @@ impl Bubble {
                     _ => {}
                 }
             }
+        }
+        if let Some(t) = answer {
+            self.answer_by_voice(&t);
+            return;
         }
         if let Some(said) = redirect {
             self.redirect_claude(said);
@@ -2779,6 +2805,12 @@ impl Bubble {
     /// your pointer gliding between the two buttons with a soft trail (it goes to the one you hover).
     /// Returns the answer once a button is clicked.
     fn ask_card(&mut self, ui: &mut egui::Ui, card: egui::Rect, title: &str, body: &str, from: Pos2, since: Instant) -> Option<bool> {
+        self.ask_card_as(ui, card, title, body, from, since, None)
+    }
+
+    /// `forced`: the answer was spoken; her pointer goes to that button and presses it (`secs` since).
+    #[allow(clippy::too_many_arguments)]
+    fn ask_card_as(&mut self, ui: &mut egui::Ui, card: egui::Rect, title: &str, body: &str, from: Pos2, since: Instant, forced: Option<(bool, f32)>) -> Option<bool> {
         let t = self.t0.elapsed().as_secs_f32();
         let p = ui.painter().clone();
         // card
@@ -2823,22 +2855,37 @@ impl Bubble {
         // click_and_drag: a press and release on the button counts even if the mouse moved a little
         let no = ui.interact(no_r, ui.id().with("ask-no"), egui::Sense::click_and_drag());
         let yes = ui.interact(yes_r, ui.id().with("ask-yes"), egui::Sense::click_and_drag());
-        let press = |r: &egui::Response| if r.is_pointer_button_down_on() { 0.96 } else { 1.0 };
+        // a spoken answer: the chosen button is pressed once her pointer reaches it
+        let spoken_press = |want: bool| matches!(forced, Some((y, secs)) if y == want && (0.45..0.75).contains(&secs));
+        let press_no = if no.is_pointer_button_down_on() || spoken_press(false) { 0.94 } else { 1.0 };
+        let press_yes = if yes.is_pointer_button_down_on() || spoken_press(true) { 0.94 } else { 1.0 };
+        let lit_no = no.hovered() || matches!(forced, Some((false, _)));
+        let lit_yes = yes.hovered() || matches!(forced, Some((true, _)));
         // Don't allow: the safe default, outlined
-        let nr = egui::Rect::from_center_size(no_r.center(), no_r.size() * press(&no));
-        p.rect_filled(nr, CornerRadius::same(17), if no.hovered() { Color32::from_rgb(0x2C, 0x2A, 0x44) } else { Color32::from_rgb(0x20, 0x1E, 0x34) });
-        p.rect_stroke(nr, CornerRadius::same(17), Stroke::new(1.2, Color32::from_white_alpha(if no.hovered() { 120 } else { 60 })), egui::StrokeKind::Inside);
+        let nr = egui::Rect::from_center_size(no_r.center(), no_r.size() * press_no);
+        p.rect_filled(nr, CornerRadius::same(17), if lit_no { Color32::from_rgb(0x2C, 0x2A, 0x44) } else { Color32::from_rgb(0x20, 0x1E, 0x34) });
+        p.rect_stroke(nr, CornerRadius::same(17), Stroke::new(1.2, Color32::from_white_alpha(if lit_no { 120 } else { 60 })), egui::StrokeKind::Inside);
         p.text(nr.center(), egui::Align2::CENTER_CENTER, &self.card_labels.0, egui::FontId::proportional(14.0), Color32::WHITE);
         // Allow: warm, filled
-        let yr = egui::Rect::from_center_size(yes_r.center(), yes_r.size() * press(&yes));
-        let warm = if yes.hovered() { Color32::from_rgb(0xFF, 0xC2, 0x7E) } else { Color32::from_rgb(0xF5, 0xA8, 0x5C) };
-        if yes.hovered() {
+        let yr = egui::Rect::from_center_size(yes_r.center(), yes_r.size() * press_yes);
+        let warm = if lit_yes { Color32::from_rgb(0xFF, 0xC2, 0x7E) } else { Color32::from_rgb(0xF5, 0xA8, 0x5C) };
+        if lit_yes {
             p.rect_filled(yr.expand(4.0), CornerRadius::same(21), warm.gamma_multiply(0.18));
+        }
+        // the press: a ripple spreading from the chosen button
+        if let Some((y, secs)) = forced
+            && secs > 0.45
+        {
+            let k = ((secs - 0.45) / 0.5).clamp(0.0, 1.0);
+            let r = if y { yr } else { nr };
+            p.rect_stroke(r.expand(2.0 + 14.0 * k), CornerRadius::same((17.0 + 14.0 * k) as u8), Stroke::new(2.0, (if y { warm } else { Color32::WHITE }).gamma_multiply(0.7 * (1.0 - k))), egui::StrokeKind::Outside);
         }
         p.rect_filled(yr, CornerRadius::same(17), warm);
         p.text(yr.center(), egui::Align2::CENTER_CENTER, &self.card_labels.1, egui::FontId::proportional(14.0), Color32::from_rgb(0x2A, 0x16, 0x06));
         // your pointer: glides from the orb to the buttons, back and forth, with a trail
-        let target = if yes.hovered() {
+        let target = if let Some((y, _)) = forced {
+            if y { yes_r.center() } else { no_r.center() }
+        } else if yes.hovered() {
             yes_r.center()
         } else if no.hovered() {
             no_r.center()
@@ -2862,7 +2909,7 @@ impl Bubble {
         }
         // a card that just appeared ignores clicks for a moment: a click meant for the card before
         // it (or a double click) must not answer this one
-        if since.elapsed() < Duration::from_millis(600) {
+        if forced.is_some() || since.elapsed() < Duration::from_millis(600) {
             return None;
         }
         if yes.clicked() || (yes.drag_stopped() && yes.hovered()) {
@@ -3581,6 +3628,13 @@ impl eframe::App for Bubble {
         }
         self.pick_corner(&ctx);
         // test answer, once the orb is in its place
+        if std::env::var("STUDIO_ORB_DEMO").as_deref() == Ok("ask")
+            && self.ask.is_some()
+            && self.t0.elapsed() > Duration::from_millis(2500)
+            && let Ok(said) = std::env::var("STUDIO_ORB_DEMO_SAY")
+        {
+            self.answer_by_voice(&said);
+        }
         if std::env::var("STUDIO_ORB_DEMO").as_deref() == Ok("answer") && !self.demo_answered && self.t0.elapsed() > Duration::from_millis(1500) {
             self.demo_answered = true;
             let sample = std::env::var("STUDIO_ORB_DEMO_TEXT").ok();
@@ -3623,13 +3677,33 @@ impl eframe::App for Bubble {
                     if self.ear.is_none() {
                         self.hear();
                     }
+                } else if self.voice_input && self.ear.is_none() && self.barge.is_none() {
+                    // on screen too: listen, so a spoken yes or no answers the card
+                    self.hear();
                 }
                 self.ask = Some((title, body, reply, Instant::now()));
                 self.ask_ptr = None;
                 self.ask_trail.clear();
                 self.menu = false;
             }
+            // answered by voice: the card stays a moment while her pointer presses the chosen button
+            if self.ask.is_none()
+                && let Some((title, body, yes, at)) = self.ask_closing.clone()
+            {
+                let secs = at.elapsed().as_secs_f32();
+                if secs > 1.1 || self.ask_by == "voice" {
+                    self.ask_closing = None;
+                } else {
+                    let size = Vec2::new(330.0, 168.0);
+                    let r = self.beside(orb, size);
+                    let card = egui::Rect::from_min_size(Pos2::new(r.left().clamp(0.0, (self.win.x - size.x).max(0.0)), r.top()), size);
+                    shapes.push((card, 16.0));
+                    self.ask_card_as(ui, card, &title, &body, orb.center(), at, Some((yes, secs)));
+                    ui.ctx().request_repaint();
+                }
+            }
             if let Some((title, body, reply, since)) = self.ask.clone() {
+                self.ask_closing = None;
                 if since.elapsed() > Duration::from_secs(120) {
                     self.ask = None;
                 } else if self.ask_by != "voice" {

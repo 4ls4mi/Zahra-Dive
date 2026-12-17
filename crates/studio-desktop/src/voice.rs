@@ -589,6 +589,9 @@ mod talk_tests {
             } else if langs.iter().any(|l| l.starts_with("ar")) {
                 assert!(lang.starts_with("ar"), "{lang}");
             }
+            if !lang.starts_with(if text.starts_with('O') { "en" } else { "ar" }) {
+                continue; // no voice for this language on this PC (a build server has English only)
+            }
             let stream = m.synth.SynthesizeTextToStreamAsync(&windows::core::HSTRING::from(text)).unwrap().join().unwrap();
             assert!(stream.Size().unwrap() > 1000, "no audio for {text}");
         }
