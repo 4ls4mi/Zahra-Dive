@@ -11,7 +11,7 @@ She works **in the background**. Your mouse and keyboard stay yours, and her own
   <img src="docs/media/window-resize.gif" alt="Zahra resizing, moving and snapping a window, with her pointer grabbing the corner" width="560">
 </p>
 
-**[Download the latest installer](https://github.com/4ls4mi/Zahra/releases/latest)** · [What she can do](#what-she-can-do) · [How she compares](#how-she-compares) · [Guide](#guide) · [Build from source](#build-from-source)
+**[Download the latest installer](https://github.com/4ls4mi/Zahra-Dive/releases/latest)** · [What she can do](#what-she-can-do) · [Any AI model](#use-any-ai-model) · [How she compares](#how-she-compares) · [Guide](#guide) · [Build from source](#build-from-source)
 
 ---
 
@@ -44,6 +44,17 @@ Ask her to make a window bigger, drag it from a corner, put it on the left half,
 To explain something, point at a button or just for fun, she draws right on the screen: arrows, boxes and labels, or whole illustrations stroke by stroke, even animated ones. Drawings stay until you clear them.
 
 <p align="center"><img src="docs/media/desktop-drawing.gif" alt="A flower drawn stroke by stroke on the desktop, swaying gently" width="420"></p>
+
+### Use any AI model
+
+Zahra comes with **[Free Claude Code](https://github.com/Alishahryar1/free-claude-code)** (FCC), a small local server that connects her to almost any AI provider. Nothing else needs to be installed.
+
+1. Install Zahra with **Model providers (FCC)** ticked. If you skipped it, run **Zahra - set up model providers** from the Start menu.
+2. Right-click the bubble, open **Brain**, and choose **Add a model provider…**. FCC's own page opens in your browser.
+3. Add an API key (OpenAI, Gemini, OpenRouter, NVIDIA NIM, Anthropic…), sign in with a subscription, or point it at a model on your PC (Ollama, LM Studio, llama.cpp, any OpenAI-compatible server).
+4. Back in **Brain**, choose **Refresh the model lists** and pick the model under **Your models (through FCC)**.
+
+Your keys stay in FCC's settings on your PC (`%USERPROFILE%\.fcc`). Zahra never sees them.
 
 ### She asks before risky steps
 
@@ -85,10 +96,10 @@ On 14 December 2026, [Interesting Engineering reported](https://interestingengin
 | Your mouse while it works | **Stays yours**: she acts in the background with her own pointer | It gives way when you move your mouse |
 | Speech recognition | **On your PC** (Whisper) | Audio streams to the model |
 | Arabic | **Built in**: Egyptian Arabic replies and an Arabic interface | No languages listed |
-| Which AI | **Your choice**: Claude, ChatGPT, cloud or local models | ChatGPT |
+| Which AI | **Any**: Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio, any OpenAI-compatible server | ChatGPT |
 | Window tools | Resize from any corner, move, snap, maximize, minimize | Not described |
 | Drawing on the desktop | **Yes**, with animations | Not described |
-| Price and source | **Free, open source (MIT)** | Part of ChatGPT |
+| Price and source | **Free, open source (AGPL-3.0)** | Part of ChatGPT |
 
 Both ask before risky steps such as sending messages or deleting files.
 
@@ -96,7 +107,7 @@ Both ask before risky steps such as sending messages or deleting files.
 
 ## Install
 
-1. Download `Zahra-x.y.z-Setup.exe` from the [latest release](https://github.com/4ls4mi/Zahra/releases/latest).
+1. Download `Zahra-x.y.z-Setup.exe` from the [latest release](https://github.com/4ls4mi/Zahra-Dive/releases/latest).
 2. Run it. It installs for your user only, so no admin rights are needed.
 3. Keep **Set up voice** ticked so she can hear you. It installs Python 3.12 if needed, faster-whisper and the Whisper large-v3-turbo model (about 1.6 GB, once).
 
@@ -105,7 +116,7 @@ Both ask before risky steps such as sending messages or deleting files.
 - Windows 10 or 11, 64-bit.
 - **A brain**:
   - **Claude** works on its own: install [Claude Code](https://docs.claude.com/en/docs/claude-code) and sign in.
-  - **ChatGPT, cloud models and local models** (Qwen and others) work when ALSAMI AI Code Studio is installed alongside her.
+  - **Any other model**: tick **Model providers (FCC)** in the installer (about 400 MB, downloaded once). Then connect OpenAI, Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-compatible server. See [Use any AI model](#use-any-ai-model).
 - **DeskDive**, the desktop-control engine she uses to see and act on the screen. If it is missing, she tells you how to install it.
 
 ---
@@ -135,7 +146,7 @@ Both ask before risky steps such as sending messages or deleting files.
 
 **Settings**
 
-- **Brain**: Claude models; with ALSAMI AI Code Studio, also ChatGPT, cloud and local models.
+- **Brain**: Claude models, and every model you connect in **Add a model provider…**.
 - **Answer with**: text on the desktop, her voice, or both.
 - **Speed**: fast or careful.
 - **Hears**: the languages she listens for. Fewer languages are quicker and get mixed up less.
@@ -178,4 +189,6 @@ GitHub Actions builds the app, makes the installer and publishes the release. In
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+GNU Affero General Public License v3.0 (AGPL-3.0-only). See [LICENSE](LICENSE).
+
+Zahra includes [Free Claude Code](https://github.com/Alishahryar1/free-claude-code) 6.19.73 by Ali Khokhar, unchanged, under the same license. See [fcc/NOTICE.md](fcc/NOTICE.md).

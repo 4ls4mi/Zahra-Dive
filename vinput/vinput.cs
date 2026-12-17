@@ -18,7 +18,7 @@ public static class VIn {
 
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);            // read only
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();       // read only
-    [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);  // W: WM_CHAR keeps the whole character (Arabic, emoji)
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);

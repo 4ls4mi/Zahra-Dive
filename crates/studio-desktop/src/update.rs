@@ -10,7 +10,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 /// The public repository whose releases carry the installer.
-pub const REPO: &str = "4ls4mi/Zahra";
+pub const REPO: &str = "4ls4mi/Zahra-Dive";
 
 /// This build's version, e.g. "0.1.0".
 pub fn current() -> &'static str {

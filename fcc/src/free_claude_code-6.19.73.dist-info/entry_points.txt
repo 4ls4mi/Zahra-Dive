@@ -1,0 +1,17 @@
+[console_scripts]
+fcc-agy = free_claude_code.cli.launchers.agy:launch
+fcc-aider = free_claude_code.cli.launchers.aider:launch
+fcc-claude = free_claude_code.cli.launchers.claude:launch
+fcc-cline = free_claude_code.cli.launchers.cline:launch
+fcc-codex = free_claude_code.cli.launchers.codex:launch
+fcc-doctor = free_claude_code.cli.entrypoints:doctor
+fcc-dsh = free_claude_code.cli.launchers.dsh:launch
+fcc-grok = free_claude_code.cli.launchers.grok:launch
+fcc-hermes = free_claude_code.cli.launchers.hermes:launch
+fcc-muse = free_claude_code.cli.launchers.muse:launch
+fcc-opencode = free_claude_code.cli.launchers.opencode:launch
+fcc-pi = free_claude_code.cli.launchers.pi:launch
+fcc-server = free_claude_code.cli.entrypoints:serve
+
+[gui_scripts]
+fcc-desktop = free_claude_code.cli.desktop_entrypoint:launch

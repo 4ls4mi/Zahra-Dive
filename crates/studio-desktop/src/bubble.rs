@@ -347,6 +347,9 @@ fn line_arabic(en: &str) -> String {
     let whole: &[(&str, &str)] = &[
         ("Still working on the last request. Esc stops it.", "لسه بشتغل على الطلب اللي فات. Esc بيوقفه."),
         ("Got it. Starting\u{2026}", "تمام. ببدأ\u{2026}"),
+        ("Opening the model providers page\u{2026}", "بفتح صفحة مزودين الموديلات\u{2026}"),
+        ("Add a provider on that page, then pick its model under Brain.", "ضيف مزود من الصفحة دي، وبعدين اختار الموديل بتاعه من Brain."),
+        ("The model providers page did not open.", "صفحة مزودين الموديلات مفتحتش."),
         ("Type what Claude should do below.", "اكتب تحت عايزني أعمل إيه."),
         ("Finished. The reply is on her panel.", "خلصت. الرد ظاهر في اللوحة."),
         ("Listening\u{2026} say what to do.", "بسمعك\u{2026} قول عايزني أعمل إيه."),
@@ -1033,8 +1036,34 @@ impl Bubble {
         self.route_request(true, None);
     }
 
+    /// Her own FCC's page for adding providers, API keys and subscriptions (started first if needed).
+    fn open_providers(&mut self) {
+        self.paint(State::Starting, "Opening the model providers page\u{2026}", false);
+        let (tx, ctx, url) = (self.tx.clone(), self.ctx.clone(), format!("{}/api/zahra/providers", self.base));
+        background(async move {
+            let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(60)).build().expect("client");
+            let r = match client.post(url).json(&json!({})).send().await {
+                Ok(r) => r.json::<Value>().await.ok(),
+                Err(_) => None,
+            };
+            match r {
+                Some(v) if v["ok"].as_bool() == Some(true) => {
+                    let _ = Command::new("explorer").arg(v["url"].as_str().unwrap_or("http://127.0.0.1:8082/admin")).spawn();
+                    let _ = tx.send(Msg::Paint(State::Idle, "Add a provider on that page, then pick its model under Brain.".into(), false));
+                }
+                Some(v) => {
+                    let _ = tx.send(Msg::Paint(State::Problem, v["error"].as_str().unwrap_or("The model providers page did not open.").into(), true));
+                }
+                None => {
+                    let _ = tx.send(Msg::Paint(State::Problem, "The model providers page did not open.".into(), true));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn usable(&self) -> Vec<&'static str> {
-        let mut l = vec!["local", "claude"];
+        let mut l = if self.route["standalone"].as_bool() == Some(true) { vec!["claude"] } else { vec!["local", "claude"] };
         if self.route["chatgpt_models"].as_array().is_some_and(|a| !a.is_empty()) {
             l.push("chatgpt");
         }
@@ -3195,16 +3224,27 @@ impl Bubble {
                         self.save_place();
                     }
                     if drop_row(ui, "brain", "Brain", &self.brain_name()) {
-                        if ui.selectable_label(self.brain == "local", "Local Qwen (this PC)").clicked() {
+                        // on her own (no Studio): Claude, and any model connected in her own FCC
+                        let alone = self.route["standalone"].as_bool() == Some(true);
+                        if !alone && ui.selectable_label(self.brain == "local", "Local Qwen (this PC)").clicked() {
                             self.auto = false;
                             self.set_brain("local", None);
                             close_drops(ui);
                         }
-                        for (b, title, key, empty) in [
-                            ("claude", "Claude (your sign-in)", "claude_models", "Claude Code is not set up"),
-                            ("chatgpt", "ChatGPT (your sign-in)", "chatgpt_models", "Not signed in: Accounts in Code Studio"),
-                            ("cloud", "Cloud through FCC", "cloud_models", "None connected yet"),
-                        ] {
+                        let no_fcc = alone && self.route["fcc"].as_bool() == Some(false);
+                        let rows: Vec<(&str, &str, &str, &str)> = if alone {
+                            vec![
+                                ("claude", "Claude (your sign-in)", "claude_models", "Claude Code is not set up"),
+                                ("cloud", "Your models (through FCC)", "cloud_models", if no_fcc { "Not installed: run the installer, tick Model providers" } else { "None connected yet" }),
+                            ]
+                        } else {
+                            vec![
+                                ("claude", "Claude (your sign-in)", "claude_models", "Claude Code is not set up"),
+                                ("chatgpt", "ChatGPT (your sign-in)", "chatgpt_models", "Not signed in: Accounts in Code Studio"),
+                                ("cloud", "Cloud through FCC", "cloud_models", "None connected yet"),
+                            ]
+                        };
+                        for (b, title, key, empty) in rows {
                             let models = self.route[key].as_array().cloned().unwrap_or_default();
                             ui.label(RichText::new(title).size(11.5).color(theme::muted()).strong());
                             if models.is_empty() {
@@ -3220,7 +3260,10 @@ impl Bubble {
                                     close_drops(ui);
                                 }
                             }
-                            if b == "cloud" && ui.button("Connect a provider (Qwen, Anthropic key\u{2026})").clicked() {
+                            if b == "cloud" && alone && !no_fcc && ui.button("Add a model provider\u{2026}").on_hover_text("OpenAI, Gemini, OpenRouter, Ollama, LM Studio, any OpenAI-compatible server\u{2026}").clicked() {
+                                self.open_providers();
+                            }
+                            if b == "cloud" && !alone && ui.button("Connect a provider (Qwen, Anthropic key\u{2026})").clicked() {
                                 let _ = Command::new("explorer").arg("http://127.0.0.1:8082/admin").spawn();
                             }
                         }

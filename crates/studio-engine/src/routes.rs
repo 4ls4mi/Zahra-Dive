@@ -226,7 +226,18 @@ async fn post(app: &Arc<App>, path: &str, uri: &Uri, headers: &HeaderMap, raw: B
     let _ = uri;
     // Zahra on her own (no Code Studio, so no classic engine): she thinks with Claude Code.
     if path == "/api/deskdive/route" && app.paths.python().is_none() {
-        return Ok(Some(ok(zahra_route(app, &body))));
+        return Ok(Some(ok(zahra_route(app, &body).await)));
+    }
+    // Zahra on her own: open the page of her own FCC where people add providers, API keys and subscriptions.
+    if path == "/api/zahra/providers" && app.paths.python().is_none() {
+        let r = if fcc_exe(app).is_none() {
+            json!({"ok": false, "error": "Model providers are not installed. Run the Zahra installer again and tick \u{201C}Model providers (FCC)\u{201D}."})
+        } else if ensure_fcc(app).await {
+            json!({"ok": true, "url": "http://127.0.0.1:8082/admin"})
+        } else {
+            json!({"ok": false, "error": "FCC did not start on port 8082. Try again in a moment."})
+        };
+        return Ok(Some(ok(r)));
     }
     match path {
         "/api/adopt" => {
@@ -563,15 +574,97 @@ async fn session_action(app: &Arc<App>, sess: &Arc<Session>, act: &str, body: &V
     }
 }
 
+const FCC: &str = "http://127.0.0.1:8082";
+
+/// Zahra's own copy of Free Claude Code (installed by her setup), or the Studio's.
+fn fcc_exe(app: &Arc<App>) -> Option<std::path::PathBuf> {
+    [app.paths.root.join("tools").join("fcc"), app.paths.root.join("free-claude-code")]
+        .into_iter()
+        .map(|d| d.join(".venv").join("Scripts").join("fcc-server.exe"))
+        .find(|p| p.is_file())
+}
+
+async fn fcc_admin(path: &str, secs: u64) -> Option<Value> {
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(secs)).build().ok()?;
+    let r = client.get(format!("{FCC}/admin/api{path}")).header("Origin", FCC).send().await.ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    r.json::<Value>().await.ok()
+}
+
+/// Start FCC (port 8082) when it is not running. Its own settings (~/.fcc) stay its own: only the
+/// address and "do not open a browser" are given, for this run.
+async fn ensure_fcc(app: &Arc<App>) -> bool {
+    if fcc_admin("/status", 2).await.is_some() {
+        return true;
+    }
+    let Some(exe) = fcc_exe(app) else { return false };
+    let mut cmd = tokio::process::Command::new(&exe);
+    cmd.env("HOST", "127.0.0.1").env("PORT", "8082").env("FCC_OPEN_BROWSER", "false")
+        .current_dir(exe.parent().unwrap_or(&app.paths.root))
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    crate::winproc::no_window(&mut cmd);
+    if cmd.spawn().is_err() {
+        return false;
+    }
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if fcc_admin("/status", 2).await.is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// The models connected in FCC, as "fcc:provider/model" with a readable label.
+async fn fcc_models() -> Vec<Value> {
+    let Some(v) = fcc_admin("/models", 8).await else { return Vec::new() };
+    let mut rows: Vec<Value> = v["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|m| {
+            let (provider, name) = m.split_once('/')?;
+            if provider.contains('~') || name.is_empty() || m.len() > 200 {
+                return None;
+            }
+            let title = match provider {
+                "openai" => "ChatGPT".to_string(),
+                "anthropic" => "Anthropic".to_string(),
+                "openrouter" => "OpenRouter".to_string(),
+                "nvidia_nim" => "NVIDIA NIM".to_string(),
+                "lmstudio" => "LM Studio".to_string(),
+                "llamacpp" => "llama.cpp".to_string(),
+                p => {
+                    let mut c = p.replace('_', " ");
+                    if let Some(f) = c.get_mut(0..1) {
+                        f.make_ascii_uppercase();
+                    }
+                    c
+                }
+            };
+            Some(json!({"id": format!("fcc:{m}"), "label": format!("{title} \u{b7} {name}")}))
+        })
+        .collect();
+    rows.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
+    rows
+}
+
 /// The brain for the Zahra bubble when the classic engine is not installed: Claude through
-/// Claude Code (your own sign-in stays inside it). ChatGPT, cloud and local models need Code Studio.
-fn zahra_route(app: &Arc<App>, body: &Value) -> Value {
+/// Claude Code (your own sign-in stays inside it), or any model connected in her own FCC.
+async fn zahra_route(app: &Arc<App>, body: &Value) -> Value {
     let claudes: Vec<Value> = catalog::CLAUDE_MODELS
         .iter()
         .map(|(id, label)| json!({"id": id, "label": format!("Claude \u{b7} {}", label.trim_start_matches("Claude "))}))
         .collect();
-    let base = json!({"endpoint": "http://127.0.0.1:8082/v1", "key": "studio-fcc", "cloud_models": [], "chatgpt_models": [],
-                      "claude_models": claudes, "runner": "deskdive"});
+    let want = body.get("brain").and_then(Value::as_str).filter(|b| ["local", "cloud", "chatgpt", "claude"].contains(b)).unwrap_or("claude");
+    let has_fcc = fcc_exe(app).is_some();
+    // the model list needs FCC running: start it when she is set to use it (or it already runs)
+    let clouds = if has_fcc && (want != "claude" || fcc_admin("/status", 1).await.is_some()) && ensure_fcc(app).await { fcc_models().await } else { Vec::new() };
+    let base = json!({"endpoint": "http://127.0.0.1:8082/v1", "key": "studio-fcc", "cloud_models": clouds, "chatgpt_models": [],
+                      "claude_models": claudes, "runner": "deskdive", "standalone": true, "fcc": has_fcc});
     let with = |extra: Value| {
         let mut b = base.clone();
         if let (Some(o), Some(e)) = (b.as_object_mut(), extra.as_object()) {
@@ -579,10 +672,21 @@ fn zahra_route(app: &Arc<App>, body: &Value) -> Value {
         }
         b
     };
-    let want = body.get("brain").and_then(Value::as_str).filter(|b| ["local", "cloud", "chatgpt", "claude"].contains(b)).unwrap_or("claude");
     if want != "claude" {
-        return with(json!({"ok": false, "brain": want,
-            "error": "ChatGPT, cloud and local models need ALSAMI AI Code Studio. On her own, Zahra thinks with Claude: pick Claude in her menu."}));
+        if !has_fcc {
+            return with(json!({"ok": false, "brain": want,
+                "error": "Model providers are not installed. Run the Zahra installer again and tick \u{201C}Model providers (FCC)\u{201D}, or pick Claude in her menu."}));
+        }
+        let ids: Vec<String> = clouds.iter().filter_map(|m| m["id"].as_str().map(str::to_string)).collect();
+        if ids.is_empty() {
+            return with(json!({"ok": false, "brain": "cloud",
+                "error": "No model is connected yet. Open her menu, Brain, \u{201C}Add a model provider\u{2026}\u{201D}, connect one, then refresh."}));
+        }
+        let asked = body.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
+        let id = if ids.contains(&asked) { asked } else { ids[0].clone() };
+        let label = clouds.iter().find(|m| m["id"].as_str() == Some(id.as_str())).and_then(|m| m["label"].as_str()).unwrap_or(&id).to_string();
+        let model = id.trim_start_matches("fcc:").to_string();
+        return with(json!({"ok": true, "brain": "cloud", "local": false, "id": id, "model": model, "label": label}));
     }
     let exe = launch::claude_exe();
     if !exe.is_file() {

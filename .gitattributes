@@ -1,0 +1,2 @@
+# FCC's files stay byte for byte as released (its RECORD lists their hashes)
+fcc/src/** -text
