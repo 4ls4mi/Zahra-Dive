@@ -86,7 +86,7 @@ impl Tray {
                 } else if e.id == quit {
                     quitting.store(true, Ordering::SeqCst);
                     show(hwnd.load(Ordering::SeqCst), &hidden);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    { crate::crash_log(concat!("CLOSE sent by tray.rs:", line!())); ctx.send_viewport_cmd(egui::ViewportCommand::Close) };
                 }
                 ctx.request_repaint();
             }));
@@ -102,6 +102,13 @@ impl Tray {
                 let _ = ShowWindow(HWND(h as *mut _), SW_HIDE);
             }
             self.hidden.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Shows the window again when it was hidden to the tray.
+    pub fn show(&self) {
+        if self.is_hidden() {
+            show(self.hwnd.load(Ordering::SeqCst), &self.hidden);
         }
     }
 

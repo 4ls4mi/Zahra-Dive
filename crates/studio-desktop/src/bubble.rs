@@ -848,6 +848,22 @@ impl Bubble {
         let _ = std::fs::create_dir_all(&data);
         let net = crate::net::Net::new(cc.egui_ctx.clone());
         net.start_engine(Some(root.clone()));
+        // opened by the Studio's Zahra button: close when that Studio closes
+        if let Some(pid) = std::env::var("ZAHRA_STUDIO_PID").ok().and_then(|p| p.parse::<u32>().ok()) {
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                use windows::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+                // SAFETY: a handle we own, waited on and then dropped with the process.
+                unsafe {
+                    if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                        WaitForSingleObject(h, INFINITE);
+                        let _ = windows::Win32::Foundation::CloseHandle(h);
+                    }
+                }
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+                ctx.request_repaint();
+            });
+        }
         let (tx, rx) = mpsc::channel();
         let upd = mpsc::channel();
         // on her own (installed without Code Studio) she starts with Claude
@@ -3239,12 +3255,16 @@ impl Bubble {
                 ui.painter().line_segment([Pos2::new(hr.left(), hr.bottom() + 5.0), Pos2::new(hr.right(), hr.bottom() + 5.0)], Stroke::new(1.0, pal.accent.gamma_multiply(0.25)));
                 ui.add_space(6.0);
                 label_any(ui, &self.caption.clone(), 12.5, theme::muted());
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.command)
-                        .hint_text("Type a command for Zahra\u{2026}")
-                        .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(10, 6)),
-                );
+                // Arabic is shown joined and right to left while you type it
+                let id = egui::Id::new("zahra-command");
+                let mut layouter = crate::rtl::layouter(id, egui::FontId::proportional(14.5));
+                let edit = egui::TextEdit::singleline(&mut self.command)
+                    .id(id)
+                    .hint_text("Type a command for Zahra\u{2026}")
+                    .desired_width(f32::INFINITY)
+                    .margin(Margin::symmetric(10, 6))
+                    .layouter(&mut layouter);
+                let r = crate::rtl::show_edit(ui, edit, id).response;
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.command.trim().is_empty() {
                     let t = std::mem::take(&mut self.command).trim().to_string();
                     self.menu = false;

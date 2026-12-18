@@ -12,22 +12,23 @@ mod winproc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-/// Exit, closing every chat and the model, when the desktop app we belong to is gone. A newly
-/// opened desktop can take the engine over first (`/api/adopt`).
+/// Exit, closing every chat and the model, once every app that uses this engine is gone: the one
+/// that started it and each that adopted it (`/api/adopt`) — the Studio and Zahra can share it.
 pub(crate) fn watch_parent(app: Arc<app::App>) {
     let handle = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
+        let any_alive = |app: &app::App| app.users.lock().iter().any(|&p| winproc::alive(p));
         loop {
-            let cur = app.parent.load(Ordering::SeqCst);
-            if cur == 0 {
+            if app.users.lock().is_empty() {
                 return;
             }
-            winproc::wait_exit(cur);
-            if app.parent.load(Ordering::SeqCst) != cur {
+            if any_alive(&app) {
+                std::thread::sleep(std::time::Duration::from_millis(1000));
                 continue;
             }
+            // a moment for a newly opened app to adopt us
             std::thread::sleep(std::time::Duration::from_millis(1500));
-            if app.parent.load(Ordering::SeqCst) == cur {
+            if !any_alive(&app) {
                 break;
             }
         }
@@ -66,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
     let app = app::App::new(paths, port);
     if let Some(pid) = arg("--parent").and_then(|p| p.parse::<u32>().ok()) {
         app.parent.store(pid, Ordering::SeqCst);
+        app.add_user(pid);
         watch_parent(app.clone());
     }
     tokio::spawn(model::tail_log(app.clone()));

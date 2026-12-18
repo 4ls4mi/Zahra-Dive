@@ -122,7 +122,7 @@ async fn get(app: &Arc<App>, path: &str, uri: &Uri, headers: &HeaderMap) -> Out 
             Ok(Some(ok(json!({"chats": chats, "media": 0}))))
         }
         "/api/model/actual" => Ok(Some(ok(model::actual(app).await))),
-        "/api/engine" => Ok(Some(ok(json!({"engine": "rust", "version": env!("CARGO_PKG_VERSION"), "port": app.port,
+        "/api/engine" => Ok(Some(ok(json!({"engine": "rust", "version": env!("CARGO_PKG_VERSION"), "port": app.port, "root": app.paths.root.to_string_lossy(),
                                            "legacy_port": app.legacy.port, "pid": std::process::id()})))),
         _ => {
             if let Some(id) = path.strip_prefix("/api/session/").and_then(|r| r.strip_suffix("/events")) {
@@ -243,8 +243,8 @@ async fn post(app: &Arc<App>, path: &str, uri: &Uri, headers: &HeaderMap, raw: B
         "/api/adopt" => {
             let pid = body.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
             if pid != 0 {
-                let before = app.parent.swap(pid, Ordering::SeqCst);
-                if before == 0 {
+                app.parent.store(pid, Ordering::SeqCst);
+                if app.add_user(pid) {
                     crate::watch_parent(app.clone());
                 }
             }

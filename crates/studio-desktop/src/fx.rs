@@ -55,9 +55,14 @@ fn fraction(tps: f64) -> f64 {
 
 impl EdgeClock {
     pub fn tick(&mut self, now: f64, tps: f64, animate: bool) {
+        self.tick_at(now, tps, animate, 1.0);
+    }
+
+    /// `pace` speeds the lights round the edges (the chat's mood: quicker while it works).
+    pub fn tick_at(&mut self, now: f64, tps: f64, animate: bool, pace: f64) {
         let dt = if animate && self.last > 0.0 { (now - self.last).clamp(0.0, 0.1) } else { 0.0 };
         self.last = if animate { now } else { 0.0 };
-        self.lap = (self.lap + dt / 32.0) % 1.0;
+        self.lap = (self.lap + dt * pace / 32.0) % 1.0;
         self.travel = (self.travel + dt / (36.0 - 14.0 * fraction(tps))) % 1.0;
     }
 }
@@ -109,6 +114,60 @@ impl Fade {
     }
 }
 
+/// What the chat is doing right now; the edge lights take their colour and motion from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mood {
+    #[default]
+    Idle,
+    Thinking,
+    Streaming,
+    Tool,
+    Waiting,
+    Asking,
+    Error,
+    Done,
+}
+
+impl Mood {
+    /// The mood's own colour (None: keep the chat's topic colour).
+    pub fn color(self) -> Option<Color32> {
+        match self {
+            Mood::Idle => None,
+            Mood::Thinking => Some(rgb(0xA394FF)),
+            Mood::Streaming => Some(rgb(0x3FF4BF)),
+            Mood::Tool => Some(rgb(0xF5B76B)),
+            Mood::Waiting => Some(rgb(0xFFC241)),
+            Mood::Asking => Some(rgb(0xFFD798)),
+            Mood::Error => Some(rgb(0xFF5371)),
+            Mood::Done => Some(rgb(0x7BE3A8)),
+        }
+    }
+    /// How fast the lights run round the edges: slow at rest, quicker while it works.
+    pub fn pace(self) -> f64 {
+        match self {
+            Mood::Idle => 1.0,
+            Mood::Thinking => 1.8,
+            Mood::Streaming => 3.0,
+            Mood::Tool => 2.4,
+            Mood::Waiting => 0.45,
+            Mood::Asking => 0.8,
+            Mood::Error => 0.35,
+            Mood::Done => 0.7,
+        }
+    }
+    /// The edge brightness at time `t`: a slow breath while it waits for you, a quick pulse on an
+    /// error, a soft shimmer while thinking, steady otherwise.
+    pub fn breath(self, t: f64) -> f32 {
+        let s = |hz: f64| (0.5 + 0.5 * (t * std::f64::consts::TAU * hz).sin()) as f32;
+        match self {
+            Mood::Asking | Mood::Waiting => 0.45 + 0.55 * s(0.45),
+            Mood::Error => 0.55 + 0.45 * s(1.6),
+            Mood::Thinking => 0.75 + 0.25 * s(0.9),
+            _ => 1.0,
+        }
+    }
+}
+
 /// The per-frame light state the screens read: rim colours, the clock, the caption.
 #[derive(Default)]
 pub struct Lights {
@@ -119,9 +178,17 @@ pub struct Lights {
     pub hue: Color32,
     pub caption: Option<(String, Color32)>,
     pub styles: [RimStyle; 3],
+    /// per light (speed line, composer, sidebar): keep its own design but hold it in place
+    pub still: [bool; 3],
     pub pointer: Option<Pos2>,
     pub shine: f32,
     pub animate: bool,
+    /// set by the chat screen each frame
+    pub mood: Mood,
+    side_fade: Fade,
+    side_ink: Color32,
+    /// the mood's breathing, 0..1, applied to every rim
+    pub breath: f32,
     last: f64,
     owner: u64,
     had_rate: bool,
@@ -148,20 +215,36 @@ impl Lights {
         self.last = now;
         self.owner = owner;
         self.had_rate = rate > 0.0;
-        self.clock.tick(now, rate, animate);
+        // the sidebar edge takes the mood's colour (crossfaded), and everything breathes with it
+        let mood_ink = self.mood.color().map(|c| blend(self.hue, c, 0.7)).unwrap_or(self.hue);
+        self.side_ink = self.side_fade.get(mood_ink, now, animate);
+        self.breath = if animate { self.mood.breath(now) } else { 1.0 };
+        let pace = self.mood.pace() + if self.mood == Mood::Streaming { fraction(rate) * 2.0 } else { 0.0 };
+        self.clock.tick_at(now, rate, animate, pace);
     }
 
-    /// Sidebar (tab hue), composer (signal) and speed line, with their WPF phase offsets.
+    /// Sidebar (tab hue, tinted by the mood), composer (signal) and speed line, with their WPF
+    /// phase offsets.
+    /// The sidebar's light is the colour of the current chat's tab icon.
     pub fn sidebar(&self) -> Rim {
-        self.make(self.hue, self.clock.lap + 0.566, self.styles[2])
+        let _ = self.side_ink;
+        let ink = blend(self.hue, Color32::WHITE, 0.25);
+        self.make(ink, if self.still[2] { 0.566 } else { self.clock.lap + 0.566 }, self.styles[2], self.still[2])
     }
     pub fn composer(&self) -> Rim {
-        self.make(self.draft, self.clock.lap + 0.296, self.styles[1])
+        self.make(self.draft, if self.still[1] { 0.296 } else { self.clock.lap + 0.296 }, self.styles[1], self.still[1])
     }
     pub fn speed_line(&self) -> Rim {
-        self.make(self.speed, self.clock.travel + 0.456, self.styles[0])
+        self.make(self.speed, if self.still[0] { 0.456 } else { self.clock.travel + 0.456 }, self.styles[0], self.still[0])
     }
-    fn make(&self, ink: Color32, at: f64, style: RimStyle) -> Rim {
+    /// every light is held still: nothing on the edges needs frequent repaints
+    pub fn all_still(&self) -> bool {
+        self.still.iter().all(|s| *s)
+    }
+    fn make(&self, ink: Color32, at: f64, style: RimStyle, still: bool) -> Rim {
+        // a still light keeps its design and its status colour, without travelling or breathing
+        let b = if still || self.breath <= 0.0 { 1.0 } else { self.breath };
+        let ink = if b < 1.0 { Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), (ink.a() as f32 * b) as u8) } else { ink };
         Rim { ink, at, style, pointer: self.pointer, shine: self.shine }
     }
 }
@@ -200,6 +283,37 @@ fn ribbon(mesh: &mut Mesh, pts: &[Pos2], width: f32, color: impl Fn(usize) -> Co
         for k in 0..3 {
             mesh.add_triangle(s + k, s + k + 1, s + 5 + k);
             mesh.add_triangle(s + k, s + 5 + k, s + 4 + k);
+        }
+    }
+}
+
+/// A soft glow along a polyline: a bell-shaped cross-section (bright in the middle, fading
+/// smoothly to nothing at `half` pixels out), one colour per point, so wide glows have no edge.
+fn soft_ribbon(mesh: &mut Mesh, pts: &[Pos2], half: f32, color: impl Fn(usize) -> Color32) {
+    let n = pts.len();
+    if n < 2 {
+        return;
+    }
+    // offsets across the band and the light at each (a sampled bell curve)
+    // a finer gaussian: more rings, so a wide glow has no visible steps
+    const AT: [f32; 11] = [-1.0, -0.76, -0.55, -0.36, -0.18, 0.0, 0.18, 0.36, 0.55, 0.76, 1.0];
+    const K: [f32; 11] = [0.0, 0.04, 0.16, 0.40, 0.75, 1.0, 0.75, 0.40, 0.16, 0.04, 0.0];
+    let base = mesh.vertices.len() as u32;
+    for i in 0..n {
+        let a = pts[i.saturating_sub(1)];
+        let b = pts[(i + 1).min(n - 1)];
+        let d = (b - a).normalized();
+        let normal = vec2(-d.y, d.x);
+        let c = color(i);
+        for j in 0..11 {
+            mesh.colored_vertex(pts[i] + normal * (AT[j] * half), c.gamma_multiply(K[j]));
+        }
+    }
+    for i in 0..(n as u32 - 1) {
+        let s = base + i * 11;
+        for k in 0..10 {
+            mesh.add_triangle(s + k, s + k + 1, s + 12 + k);
+            mesh.add_triangle(s + k, s + 12 + k, s + 11 + k);
         }
     }
 }
@@ -305,7 +419,8 @@ pub fn rim(painter: &egui::Painter, rect: Rect, line: bool, rim: &Rim) {
 
     // A path along the track, optionally waved (silk). Sampled every few pixels.
     let path = |start: f64, end: f64, wave: f64, o: f64, span: f64| -> Vec<Pos2> {
-        let step = if wave != 0.0 { 6.0 } else { 5.0 };
+        // fine steps, so corners and waves stay round at any size
+        let step = if wave != 0.0 { 2.0 } else { 2.0 };
         let steps = (((end - start) / step).ceil() as usize).max(1);
         (0..=steps)
             .map(|i| {
@@ -321,10 +436,46 @@ pub fn rim(painter: &egui::Painter, rect: Rect, line: bool, rim: &Rim) {
             })
             .collect()
     };
-    let solid = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
+    // the ink's own alpha (the mood's breathing) dims the whole rim
+    let k = rim.ink.a() as f32 / 255.0;
+    let solid = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a as f32 * k) as u8);
+    // every stroke fades in and out at its ends (no chopped edges); the closed outline does not
     let stroke = |mesh: &mut Mesh, pts: &[Pos2], width: f64, c: Color32, a: u8| {
-        let col = solid(c, a);
-        ribbon(mesh, pts, width as f32, |_| col, feather);
+        let n = pts.len().max(2) as f32;
+        let closed = pts.len() > 2 && pts[0].distance(pts[pts.len() - 1]) < 1.0;
+        let taper = move |i: usize| -> f32 {
+            if closed {
+                return 1.0;
+            }
+            let f = i as f32 / (n - 1.0);
+            let e = (f.min(1.0 - f) / 0.22).clamp(0.0, 1.0);
+            e * e * (3.0 - 2.0 * e)
+        };
+        if width > 4.0 {
+            // wide strokes are glows: a soft bell instead of a flat band with hard edges; a wide
+            // soft band needs far fewer points than a hairline (much less work per frame)
+            let col = solid(c, (a as f32 * 1.7).min(255.0) as u8);
+            let mut coarse: Vec<Pos2> = pts.iter().step_by(3).copied().collect();
+            if let Some(l) = pts.last()
+                && coarse.last() != Some(l)
+            {
+                coarse.push(*l);
+            }
+            let m = coarse.len().max(2) as f32;
+            let taper2 = move |i: usize| -> f32 {
+                if closed {
+                    return 1.0;
+                }
+                let f = i as f32 / (m - 1.0);
+                let e = (f.min(1.0 - f) / 0.22).clamp(0.0, 1.0);
+                e * e * (3.0 - 2.0 * e)
+            };
+            let _ = &taper;
+            soft_ribbon(mesh, &coarse, width as f32 * 0.75, |i| col.gamma_multiply(taper2(i)));
+        } else {
+            let col = solid(c, a);
+            ribbon(mesh, pts, width as f32, |i| col.gamma_multiply(taper(i)), feather);
+        }
     };
 
     // The resting outline.
@@ -377,20 +528,24 @@ pub fn rim(painter: &egui::Painter, rect: Rect, line: bool, rim: &Rim) {
             }
         }
         RimStyle::Comet => {
+            // one continuous comet: its light rises smoothly from the tail to a bright head,
+            // then falls off fast just past it
             let size = if line { length * 0.42 } else { (length * 0.58).min(720.0) * 0.86 };
-            if line && (pos - size > w + 12.0 || pos + size * 0.097 < -12.0) {
+            let lead = size * 0.097;
+            if line && (pos - size > w + 12.0 || pos + lead < -12.0) {
                 return;
             }
-            for n in 0..14 {
-                let f = n as f64 / 14.0;
-                let g = path(pos - size * (1.0 - f).powf(1.7), pos + size * 0.097 * (1.0 - f).powf(1.55), 0.0, 0.0, 1.0);
-                stroke(mesh, &g, 23.0 - 16.0 * f, ink, (4.0 + 4.0 * f) as u8);
-                stroke(mesh, &g, 9.0 - 5.0 * f, ink, (6.0 + 9.0 * f) as u8);
-                stroke(mesh, &g, 1.2 + (if line { 3.5 } else { 2.7 }) * (1.0 - (f - 0.7).abs()), ink, (24.0 + 21.0 * f) as u8);
-                if n > 4 {
-                    stroke(mesh, &g, 0.8 + 1.16 * f, light, (38.0 + 56.0 * f) as u8);
-                }
-            }
+            let g = path(pos - size, pos + lead, 0.0, 0.0, 1.0);
+            let n = g.len().max(2);
+            let glow_at = |i: usize| -> f32 {
+                let d = -size + (size + lead) * i as f64 / (n - 1) as f64;
+                if d <= 0.0 { (1.0 + d / size).max(0.0).powf(2.2) as f32 } else { (1.0 - d / lead).max(0.0).powf(1.4) as f32 }
+            };
+            let k = rim.ink.a() as f32 / 255.0;
+            let tint = |c: Color32, a: f32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * k).clamp(0.0, 255.0) as u8);
+            soft_ribbon(mesh, &g, if line { 15.0 } else { 13.0 }, |i| tint(ink, 70.0 * glow_at(i)));
+            soft_ribbon(mesh, &g, if line { 5.0 } else { 4.2 }, |i| tint(ink, 150.0 * glow_at(i)));
+            ribbon(mesh, &g, if line { 2.4 } else { 1.9 }, |i| { let f = glow_at(i); tint(blend(ink, light, f * f), 40.0 + 215.0 * f) }, feather);
         }
     };
     draw(&mut mesh, pos);
@@ -414,6 +569,14 @@ pub fn rim(painter: &egui::Painter, rect: Rect, line: bool, rim: &Rim) {
         ribbon(&mut mesh, &full, 2.7, |i| with_alpha(Color32::WHITE, alpha[i]), feather);
     }
 
+    // a line fades out at both ends instead of being cut off
+    if line {
+        for v in &mut mesh.vertices {
+            let d = (v.pos.x - rect.left()).min(rect.right() - v.pos.x);
+            let e = (d / 60.0).clamp(0.0, 1.0);
+            v.color = v.color.gamma_multiply(e * e * (3.0 - 2.0 * e));
+        }
+    }
     let clip = if line { rect.expand2(vec2(0.0, 18.0)) } else { rect.expand(14.0) };
     painter.with_clip_rect(clip.intersect(painter.clip_rect().expand(24.0))).add(Shape::mesh(mesh));
 }
@@ -484,25 +647,27 @@ pub fn gradient_edge(ctx: &egui::Context, rect: Rect, radius: f32, width: f32, d
 
 /// The WPF drop shadow on raised keys: straight down 3.5 px, blur 8, 78 % black.
 pub fn key_shadow(rect: Rect, radius: f32) -> Shape {
-    let s = Shadow { offset: [0, 3], blur: 8, spread: 0, color: Color32::from_black_alpha(199) };
+    let s = Shadow { offset: [0, 3], blur: 8, spread: 0, color: crate::theme::shade(199) };
     Shape::Rect(s.as_shape(rect, CornerRadius::same(radius as u8)))
 }
 
 /// A raised key: shadow, a lit top fading into the panel, and a cool edge that fades downward.
 pub fn raised(ctx: &egui::Context, rect: Rect, radius: f32, panel: Color32) -> Shape {
+    if crate::theme::puffy() {
+        return crate::msg_style::puffy(ctx, rect, rect.height() / 2.0, panel);
+    }
     let down = vec2(0.0, 1.0);
     Shape::Vec(vec![
         key_shadow(rect, radius),
         gradient_rect(ctx, rect, radius, down, blend(panel, Color32::WHITE, 0.067), panel),
-        gradient_edge(
-            ctx,
-            rect,
-            radius,
-            1.0,
-            down,
-            Color32::from_rgba_unmultiplied(0xDF, 0xF2, 0xFF, 109),
-            Color32::from_rgba_unmultiplied(0x84, 0x9B, 0xC4, 33),
-        ),
+        if crate::theme::is_light() {
+            // daylight: a white lip on top and a soft warm edge below
+            gradient_edge(ctx, rect, radius, 1.0, down, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 230), Color32::from_rgba_unmultiplied(0x8A, 0x6E, 0x52, 60))
+        } else if crate::theme::pal().id == "cream" {
+            gradient_edge(ctx, rect, radius, 1.0, down, Color32::from_rgba_unmultiplied(0xFF, 0xEB, 0xD2, 96), Color32::from_rgba_unmultiplied(0xB0, 0x95, 0x7A, 30))
+        } else {
+            gradient_edge(ctx, rect, radius, 1.0, down, Color32::from_rgba_unmultiplied(0xDF, 0xF2, 0xFF, 109), Color32::from_rgba_unmultiplied(0x84, 0x9B, 0xC4, 33))
+        },
     ])
 }
 
@@ -518,13 +683,15 @@ pub fn deepen_text(ctx: &egui::Context, pointer: Option<Pos2>, tint: Color32, st
     }
     let mut tess = if pointer.is_some() && strength > 0.0 { Some(tessellator(ctx)) } else { None };
     let shine = blend(tint, Color32::WHITE, 0.9);
+    let frame = ctx.cumulative_frame_nr();
+    let plain: Vec<Rect> = ctx.data(|d| d.get_temp::<(u64, Vec<Rect>)>(egui::Id::new("fx-plain-text"))).filter(|p| p.0 == frame).map(|p| p.1).unwrap_or_default();
     ctx.graphics_mut(|g| {
         for id in layers {
             let Some(list) = g.get_mut(id) else { continue };
             let n = list.all_entries().len();
             for i in 0..n {
                 list.mutate_shape(egui::layers::ShapeIdx(i), |cs: &mut ClippedShape| {
-                    deepen(&mut cs.shape, px, pointer, shine, strength, &mut tess);
+                    deepen(&mut cs.shape, px, pointer, shine, strength, &mut tess, &plain);
                 });
             }
         }
@@ -533,21 +700,41 @@ pub fn deepen_text(ctx: &egui::Context, pointer: Option<Pos2>, tint: Color32, st
 
 const EDGE: Color32 = Color32::from_rgb(0, 1, 2);
 
-fn deepen(shape: &mut Shape, px: f32, pointer: Option<Pos2>, shine: Color32, strength: f32, tess: &mut Option<Tessellator>) {
+/// Keep text inside `rect` plain this frame (no dark edge, shadow or shine): for surfaces with
+/// their own calm colours, such as the FCC terminal.
+pub fn plain_text(ctx: &egui::Context, rect: Rect) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| {
+        let e = d.get_temp_mut_or_default::<(u64, Vec<Rect>)>(egui::Id::new("fx-plain-text"));
+        if e.0 != frame {
+            *e = (frame, Vec::new());
+        }
+        e.1.push(rect);
+    });
+}
+
+fn deepen(shape: &mut Shape, px: f32, pointer: Option<Pos2>, shine: Color32, strength: f32, tess: &mut Option<Tessellator>, plain: &[Rect]) {
     match shape {
         Shape::Vec(v) => {
             for s in v {
-                deepen(s, px, pointer, shine, strength, tess);
+                deepen(s, px, pointer, shine, strength, tess, plain);
             }
         }
         Shape::Text(t) => {
-            if t.galley.is_empty() || t.opacity_factor <= 0.0 {
+            if t.galley.is_empty() || t.opacity_factor <= 0.0 || plain.iter().any(|r| r.contains(t.pos)) {
                 return;
             }
             // Dark ink on a bright bubble needs no dark edge: it would only smear the letters.
             let ink = t.override_text_color.or_else(|| t.galley.job.sections.first().map(|s| s.format.color)).filter(|c| *c != Color32::PLACEHOLDER).unwrap_or(t.fallback_color);
             let lum = 0.3 * ink.r() as f32 + 0.59 * ink.g() as f32 + 0.11 * ink.b() as f32;
             if ink.a() > 0 && lum < 110.0 * (ink.a() as f32 / 255.0) {
+                return;
+            }
+            // light looks: no dark edge round the letters (it muddies coloured text on cream)
+            if crate::theme::is_light() {
+                if let Some(mesh) = pointer.zip(tess.as_mut()).and_then(|(m, tess)| shine_text(t, m, shine, strength, tess)) {
+                    *shape = Shape::Vec(vec![Shape::Text(t.clone()), mesh]);
+                }
                 return;
             }
             let mut out = Vec::with_capacity(12);

@@ -187,7 +187,7 @@ impl OrbTray {
                     "speak:1" => mode.store(2, Ordering::SeqCst),
                     "quit" => {
                         flip(hwnd.load(Ordering::SeqCst), true);
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        { crate::crash_log(concat!("CLOSE sent by orbtray.rs:", line!())); ctx.send_viewport_cmd(egui::ViewportCommand::Close) };
                     }
                     other => clicks.lock().unwrap().push(other.to_string()),
                 }

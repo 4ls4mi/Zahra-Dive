@@ -28,11 +28,12 @@ pub fn defaults() -> Map<String, Value> {
     let v = json!({
         "picker_defaults": {}, "parallel_side_questions": false, "message_layout": "violet",
         "model": "local:qwen4-nvfp4", "preset": "long", "effort": "high", "mode": "default",
-        "cwd": home(), "whisper_python": "", "whisper_model": "", "theme": "studio",
+        "cwd": home(), "whisper_python": "", "whisper_model": "", "theme": "cream",
+        "sounds": true, "notify": true, "dictation_model": "", "dictation_langs": "ar,en", "zahra_pointer": true,
         "studio_speed_style": "silk", "studio_composer_style": "comet", "studio_sidebar_style": "comet",
         "studio_pointer": 78, "jelly_tone": 0, "jelly_pointer": 74, "translate": true, "chrome": false,
         "voice": "live", "mic": -1, "voice_lang": "auto", "side_narrow": false, "tray_on_close": true,
-        "profiles": {},
+        "profiles": {}, "until_good": false, "until_good_rounds": 8,
         "cloud_target": "chat", "remote_host": "", "remote_workspace": "", "remote_port": 22
     });
     match v {

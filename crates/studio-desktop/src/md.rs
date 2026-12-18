@@ -232,33 +232,201 @@ pub fn parse(text: &str) -> Vec<Block> {
 }
 
 fn spans_ui(ui: &mut egui::Ui, spans: &[Span], size: f32, color: Color32) {
+    if crate::rtl::has_rtl(&plain(spans)) {
+        // Arabic: wrapped in reading order, each line shown right to left, pieces keep their look
+        let pieces: Vec<(&str, FontId)> = spans.iter().map(|s| (s.text.as_str(), span_font(s, size))).collect();
+        let laid = crate::rtl::lay_spans(ui, &pieces, ui.available_width());
+        let fonts: Vec<FontId> = pieces.iter().map(|p| p.1.clone()).collect();
+        crate::rtl::show_rows(ui, &laid, &fonts, |ui, n, text| span_ui(ui, &spans[n], text, size, color, false));
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for s in spans {
-            let mut t = RichText::new(&s.text).size(size).color(color);
-            if s.bold {
-                t = t.family(theme::bold());
-            }
-            if s.italic {
-                t = t.italics();
-            }
-            if s.strike {
-                t = t.strikethrough();
-            }
-            if s.code {
-                t = RichText::new(&s.text).font(theme::mono(size - 1.0)).color(theme::CODE_INK).background_color(Color32::from_rgb(0x1B, 0x22, 0x2C));
-            }
-            if let Some(url) = &s.link {
-                ui.hyperlink_to(t.color(ui.visuals().hyperlink_color), url).on_hover_text(url);
-            } else {
-                ui.label(t);
-            }
+            span_ui(ui, s, &s.text, size, color, true);
         }
     });
 }
 
+/// The font a piece of text is drawn in.
+fn span_font(s: &Span, size: f32) -> FontId {
+    if s.code {
+        theme::mono(size - 1.0)
+    } else if s.bold {
+        FontId::new(size, theme::bold())
+    } else {
+        FontId::proportional(size)
+    }
+}
+
+/// One piece of a paragraph, showing `text` (all of the span, or the part of it on one line).
+/// `wrap`: let egui wrap it; otherwise it is already laid out and shown as it is.
+fn span_ui(ui: &mut egui::Ui, s: &Span, text: &str, size: f32, color: Color32, wrap: bool) {
+    let mut t = RichText::new(text).size(size).color(color);
+    if s.bold {
+        t = t.family(theme::bold());
+    }
+    if s.italic {
+        t = t.italics();
+    }
+    if s.strike {
+        t = t.strikethrough();
+    }
+    if s.code {
+        t = RichText::new(text).font(theme::mono(size - 1.0)).color(theme::code_ink()).background_color(theme::code_bg());
+    }
+    let fresh = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("guide-fresh"))).unwrap_or(false);
+    if let Some(url) = &s.link {
+        let t = crate::rtl::rich(ui, t.color(ui.visuals().hyperlink_color));
+        let web = is_web(url);
+        let found = if web { None } else { resolve_path(ui.ctx(), url) };
+        let tip = match (&found, web) {
+            (_, true) => url.clone(),
+            (Some(p), _) => format!("Open {}", p.display()),
+            (None, _) => format!("Not found on this PC: {url}"),
+        };
+        let r = ui.add(egui::Label::new(t.underline()).sense(egui::Sense::click())).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if r.clicked() {
+            if web {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            } else if let Some(p) = &found {
+                open_local(p);
+            }
+        }
+        crate::guide::note(ui, egui::Id::new(("link", url)), crate::guide::Spot::Link, r.rect, fresh);
+    } else if s.code && looks_like_path(&s.text) {
+        // a file path: click to show it in its folder
+        let r = ui.add(egui::Label::new(crate::rtl::rich(ui, t.underline())).sense(egui::Sense::click()));
+        let path = s.text.trim().trim_matches(['"', '\'']).to_string();
+        crate::guide::note(ui, egui::Id::new(("path", &path)), crate::guide::Spot::Path, r.rect, fresh);
+        let found = resolve_path(ui.ctx(), &path);
+        let r = r.on_hover_text(if found.is_some() { "Click to open \u{00B7} right-click to show it in its folder" } else { "Not found on this PC" }).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if let Some(p) = found.clone() {
+            if r.clicked() {
+                open_local(&p);
+            }
+            r.context_menu(|ui| {
+                if ui.button("Open").clicked() {
+                    open_local(&p);
+                    ui.close();
+                }
+                if ui.button("Show in folder").clicked() {
+                    let arg = if p.is_dir() { p.display().to_string() } else { format!("/select,{}", p.display()) };
+                    let _ = std::process::Command::new("explorer").arg(arg).spawn();
+                    ui.close();
+                }
+                if ui.button("Copy path").clicked() {
+                    ui.ctx().copy_text(p.display().to_string());
+                    ui.close();
+                }
+            });
+        }
+    } else if wrap {
+        ui.label(t);
+    } else {
+        ui.add(egui::Label::new(crate::rtl::rich(ui, t)).extend());
+    }
+}
+
+fn is_web(url: &str) -> bool {
+    let l = url.trim().to_ascii_lowercase();
+    l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:")
+}
+
+/// The chat's working folder, for links relative to it (set by the conversation view each frame).
+pub fn set_base(ctx: &egui::Context, folder: Option<&str>) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("md-base"), folder.unwrap_or_default().to_string()));
+}
+
+/// A link or code path as written by a model: `file:///D:/a%20b/x.html`, `app/server.py:120`,
+/// `src/main.rs#L12`, `D:\x\y`. Strips the line suffix, decodes it, and finds the real file:
+/// as given, then under the chat's folder, then under the Studio folder.
+pub fn resolve_path(ctx: &egui::Context, raw: &str) -> Option<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+    let mut s = raw.trim().trim_matches(['"', '\'', '<', '>']).to_string();
+    for pre in ["file:///", "file://", "file:"] {
+        if s.len() >= pre.len() && s[..pre.len()].eq_ignore_ascii_case(pre) {
+            s = s[pre.len()..].to_string();
+            break;
+        }
+    }
+    // percent-decoding (spaces and non-ASCII names)
+    if s.contains('%') {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' && i + 2 < b.len() && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+            out.push(b[i]);
+            i += 1;
+        }
+        s = String::from_utf8_lossy(&out).into_owned();
+    }
+    if let Some(k) = s.find("#L") {
+        s.truncate(k);
+    }
+    // "path:120" or "path:12:5" (but keep the drive colon in "D:\...")
+    loop {
+        match s.rfind(':') {
+            Some(k) if k > 1 && s[k + 1..].chars().all(|c| c.is_ascii_digit()) && !s[k + 1..].is_empty() => s.truncate(k),
+            _ => break,
+        }
+    }
+    if s.starts_with('/') && s.as_bytes().get(2) == Some(&b':') {
+        s.remove(0); // "/D:/x" from a file URL
+    }
+    let p = PathBuf::from(&s);
+    if p.is_absolute() {
+        return p.exists().then_some(p);
+    }
+    let base: String = ctx.data(|d| d.get_temp(egui::Id::new("md-base"))).unwrap_or_default();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if !base.is_empty() {
+        roots.push(PathBuf::from(&base));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        // the Studio folder: dist\AlsamiStudio.exe sits in app\rust\dist
+        for up in exe.ancestors().skip(1).take(5) {
+            roots.push(up.to_path_buf());
+        }
+    }
+    roots.into_iter().map(|r| r.join(Path::new(&s))).find(|c| c.exists())
+}
+
+/// Open a file with its program, or a folder in Explorer.
+pub fn open_local(p: &std::path::Path) {
+    let _ = std::process::Command::new("explorer").arg(p).spawn();
+}
+
+/// A Windows or Unix file path with a folder and a name (`C:\\src\\main.rs`, `/home/a/b.txt`).
+pub fn looks_like_path(s: &str) -> bool {
+    let s = s.trim().trim_matches(['"', '\'']);
+    if s.len() < 4 || s.contains('\n') || s.contains("://") {
+        return false;
+    }
+    let b = s.as_bytes();
+    let drive = b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/');
+    let unc = s.starts_with("\\\\");
+    let unix = s.starts_with('/') && s[1..].contains('/') && !s.contains(' ');
+    drive || unc || unix
+}
+
 pub fn plain(spans: &[Span]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
+}
+
+/// The first words in a list item, to tell which way it reads.
+fn first_text(blocks: &[Block]) -> Option<String> {
+    blocks.iter().find_map(|b| match b {
+        Block::Para(s) | Block::Heading(_, s) => Some(plain(s)),
+        Block::List { items, .. } => items.first().and_then(|i| first_text(i)),
+        Block::Quote { blocks, .. } => first_text(blocks),
+        _ => None,
+    })
 }
 
 pub fn render(ui: &mut egui::Ui, blocks: &[Block]) {
@@ -287,8 +455,12 @@ fn block(ui: &mut egui::Ui, b: &Block, idx: usize) {
         Block::Chart(v) => chart(ui, v),
         Block::List { start, items } => {
             for (n, item) in items.iter().enumerate() {
-                ui.horizontal_top(|ui| {
+                // an Arabic item has its bullet or number on the right
+                let rtl = first_text(item).is_some_and(|t| crate::rtl::has_rtl(&t));
+                let layout = if rtl { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
+                ui.with_layout(layout, |ui| {
                     let marker = match start {
+                        Some(s) if rtl => format!(".{}", s + n as u64),
                         Some(s) => format!("{}.", s + n as u64),
                         None => "\u{2022}".into(),
                     };
@@ -325,7 +497,7 @@ fn block(ui: &mut egui::Ui, b: &Block, idx: usize) {
         }
         Block::Table { head, rows } => {
             egui::Frame::new()
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(24)))
+                .stroke(Stroke::new(1.0, theme::hair(24)))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
@@ -354,7 +526,7 @@ fn block(ui: &mut egui::Ui, b: &Block, idx: usize) {
                                 ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                                     ui.set_width(w);
                                     if n == 0 {
-                                        ui.add(egui::Label::new(RichText::new(plain(cell)).family(theme::bold()).color(theme::accent())).wrap());
+                                        crate::rtl::label(ui, &plain(cell), FontId::new(14.5, theme::bold()), theme::accent());
                                     } else {
                                         spans_ui(ui, cell, 14.0, theme::text());
                                     }
@@ -363,13 +535,13 @@ fn block(ui: &mut egui::Ui, b: &Block, idx: usize) {
                         });
                         if n % 2 == 1 {
                             let rect = row.response.rect.expand2(egui::vec2(6.0, 3.0));
-                            ui.painter().set(stripe, egui::Shape::rect_filled(rect, 4.0, Color32::from_white_alpha(6)));
+                            ui.painter().set(stripe, egui::Shape::rect_filled(rect, 4.0, theme::hair(6)));
                         }
                         if n == 0 {
                             ui.add_space(2.0);
                             let y = ui.cursor().top();
                             let x = ui.max_rect().x_range();
-                            ui.painter().hline(x, y, Stroke::new(1.0, Color32::from_white_alpha(28)));
+                            ui.painter().hline(x, y, Stroke::new(1.0, theme::hair(28)));
                             ui.add_space(4.0);
                         } else {
                             ui.add_space(5.0);
@@ -381,9 +553,12 @@ fn block(ui: &mut egui::Ui, b: &Block, idx: usize) {
 }
 
 fn code_block(ui: &mut egui::Ui, lang: &str, text: &str, idx: usize) {
-    egui::Frame::new()
-        .fill(theme::CODE_BG)
-        .stroke(Stroke::new(1.0, Color32::from_white_alpha(20)))
+    let mut copied = false;
+    let copy_key = egui::Id::new(("code-copy-hot", idx, ui.id()));
+    let glow_slot = ui.painter().add(egui::Shape::Noop);
+    let block = egui::Frame::new()
+        .fill(theme::code_bg())
+        .stroke(Stroke::new(1.0, theme::hair(20)))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
@@ -391,15 +566,24 @@ fn code_block(ui: &mut egui::Ui, lang: &str, text: &str, idx: usize) {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(if lang.is_empty() { "code" } else { lang }).size(11.5).color(theme::muted()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(theme::icon(theme::ic::COPY, 12.0)).frame_when_inactive(false)).on_hover_text("Copy").clicked() {
+                    let b = theme::mini_button(ui, theme::ic::COPY, "Copy");
+                    theme::act_hover(ui, copy_key, b.hovered());
+                    if b.clicked() {
                         ui.ctx().copy_text(text.to_string());
+                        copied = true;
                     }
                 });
             });
             egui::ScrollArea::horizontal().id_salt(("code", idx, ui.scope_id())).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(text.trim_end()).font(theme::mono(13.0)).color(theme::CODE_INK)).extend());
+                // code reads left to right; Arabic in it (comments, strings) is joined and kept in order
+                let shown = if crate::rtl::has_rtl(text) { crate::rtl::code(text.trim_end()) } else { text.trim_end().to_string() };
+                ui.add(egui::Label::new(crate::rtl::rich(ui, RichText::new(shown).font(theme::mono(13.0)).color(theme::code_ink()))).extend());
             });
         });
+    theme::act_glow(ui, glow_slot, block.response.rect, copy_key, theme::ic::COPY);
+    if copied {
+        crate::guide::flash(ui, block.response.rect);
+    }
 }
 
 const PALETTE: [Color32; 6] = [
@@ -478,7 +662,7 @@ fn chart(ui: &mut egui::Ui, v: &Value) {
                 }
                 _ => {
                     let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(8.0, 6.0), rect.right_bottom() - egui::vec2(8.0, 20.0));
-                    p.line_segment([plot.left_bottom(), plot.right_bottom()], Stroke::new(1.0, Color32::from_white_alpha(40)));
+                    p.line_segment([plot.left_bottom(), plot.right_bottom()], Stroke::new(1.0, theme::hair(40)));
                     let slot = plot.width() / n as f32;
                     for (si, (_, vals)) in series.iter().enumerate() {
                         let color = PALETTE[si % PALETTE.len()];
@@ -547,3 +731,25 @@ mod tests {
         assert!(matches!(&b[1], Block::Code { text, .. } if text.contains("print")));
     }
 }
+
+#[cfg(test)]
+mod link_tests {
+    #[test]
+    fn links_to_files_resolve() {
+        let dir = std::env::temp_dir().join("studio link test é");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let f = dir.join("sub").join("scene.html");
+        std::fs::write(&f, "x").unwrap();
+        let ctx = eframe::egui::Context::default();
+        super::set_base(&ctx, Some(dir.to_str().unwrap()));
+        for raw in ["sub/scene.html", "sub/scene.html:120", "sub/scene.html:12:5", "sub/scene.html#L4", "sub\\scene.html"] {
+            assert_eq!(super::resolve_path(&ctx, raw).as_deref(), Some(f.as_path()), "{raw}");
+        }
+        let url = format!("file:///{}", f.display().to_string().replace('\\', "/").replace(' ', "%20").replace('é', "%C3%A9"));
+        assert_eq!(super::resolve_path(&ctx, &url).as_deref(), Some(f.as_path()), "{url}");
+        assert!(super::resolve_path(&ctx, "nope/missing.txt").is_none());
+        assert!(super::resolve_path(&ctx, "%E").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+

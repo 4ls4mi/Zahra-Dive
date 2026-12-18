@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/studio-core", "crates/studio-engine", "crates/studio-desktop"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 license = "AGPL-3.0-only"
 
@@ -30,6 +30,12 @@ lto = "thin"
 codegen-units = 4
 strip = true
 panic = "abort"
+
+# A release build that keeps its symbols, for reading where a freeze or crash happened.
+[profile.diag]
+inherits = "release"
+strip = false
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2

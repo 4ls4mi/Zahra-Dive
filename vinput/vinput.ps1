@@ -246,7 +246,7 @@ function Add-Change($res, [IntPtr]$h, $before) {
 # The AI's marker lives INSIDE the target window only: aicursor.exe keeps one click-through, non-topmost, never-activating
 # marker per window, directly above it in the z-order (windows covering the target cover it), clipped to its client
 # area, following it, and hidden while it is minimized/hidden; after a restore it shows at the last action point.
-function Overlay([IntPtr]$h, [int]$x, [int]$y, [string]$label) {
+function Overlay([IntPtr]$h, [int]$x, [int]$y, [string]$label, [int]$fromX = -1, [int]$fromY = -1) {
     if (!$O.overlay) { return }
     if ([VIn]::IsIconic($h) -and !$Script:GhostFile) { return }   # element action on a minimized window: no reliable point
     $exe = Join-Path $PSScriptRoot 'aicursor.exe'
@@ -255,7 +255,7 @@ function Overlay([IntPtr]$h, [int]$x, [int]$y, [string]$label) {
     if (!(Test-Path $exe)) { return }
     $dir = Join-Path $Home_ 'markers'; if (!(Test-Path $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
     $f = Join-Path $dir ('{0}.txt' -f $h.ToInt64())
-    [IO.File]::WriteAllLines($f, [string[]]@($x, $y, '#7C5CFF', 'vinput', $label, 'client', (Get-Date).Ticks))
+    [IO.File]::WriteAllLines($f, [string[]]@($x, $y, '#9678FF', 'Zahra', $label, 'client', (Get-Date).Ticks, $fromX, $fromY))   # from = a drag's start
     if ([VIn]::FindWindow($null, "vinput-marker $($h.ToInt64())") -eq [IntPtr]::Zero) {
         Start-Process $exe -ArgumentList @('--target', $h.ToInt64(), '--state', "`"$f`"") -WindowStyle Hidden
     }
@@ -378,7 +378,7 @@ switch ($Cmd) {
         if ($Pos.Count -lt 4) { Fail 'usage: vinput drag -w <win> <x1> <y1> <x2> <y2>' 1 }
         Need-Render $h
         $p = @($Pos[0..3] | ForEach-Object { [int]$_ }); $a1 = To-Client $h $p[0] $p[1]; $a2 = To-Client $h $p[2] $p[3]; $p = @($a1[0], $a1[1], $a2[0], $a2[1])
-        $before = Snap $h; Overlay $h $p[2] $p[3] 'drag'
+        $before = Snap $h; Overlay $h $p[2] $p[3] 'drag' $p[0] $p[1]
         $err = [VIn]::Mouse($h, 'drag', $O.button, $p[0], $p[1], $p[2], $p[3], $O.steps, $O.hold)
         $res = [ordered]@{ ok = !$err; action = 'drag'; layer = 'message'; window = (Win-Info $h); from = $p[0..1]; to = $p[2..3]; target = [ordered]@{ hwnd = [VIn]::LastTarget; class = [VIn]::LastClass } }
         if ($err) { $res.error = $err; Finish $res $(if ($err -eq [VIn]::StopMsg) { 5 } else { 3 }) }

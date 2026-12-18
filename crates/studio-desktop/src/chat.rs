@@ -23,7 +23,9 @@ pub enum Item {
     Tool { id: String, name: String, input: String, result: Option<String>, error: bool, agent: bool },
     Note { kind: NoteKind, text: String },
     Media { path: String },
-    Done { secs: f64, tps: Option<f64>, out_tokens: u64, cost: Option<f64>, subtype: String },
+    Done { secs: f64, tps: Option<f64>, out_tokens: u64, cost: Option<f64>, subtype: String, in_tokens: u64 },
+    /// briefing and checklist, task review, mid-task answer (cards.rs)
+    Card(Box<crate::cards::Card>),
 }
 
 /// A permission prompt, a question form or a plan waiting for the user.
@@ -58,14 +60,56 @@ pub struct Tab {
     pub draft: String,
     pub files: Vec<String>,
     pub suggestion: Option<String>,
+    /// suggested next messages, shown under the last reply (the first one is also Tab's)
+    pub ideas: Vec<String>,
+    /// how many items you have seen; `None` until the chat is first shown
+    pub read_upto: Option<usize>,
+    /// where the "New" line sits: the first item that arrived while you were away
+    pub new_from: Option<usize>,
     pub started: Option<Instant>,
     pub streamed: std::collections::HashSet<String>,
     pub open_text: bool,
     /// A saved chat that has not been started yet: (claude session, history key).
     pub dormant: Option<(String, String)>,
+    /// The Claude session this chat runs on (from the CLI's init event or the saved chat).
+    pub claude: String,
+    /// The provider's usage ran out: the message box offers to switch and continue.
+    pub limit: Option<String>,
+    /// Sub-agents and background tasks still working (by task id), and the ones that finished.
+    pub bg: std::collections::BTreeMap<String, BgTask>,
     pub pending_send: Option<(String, Vec<String>)>,
     pub unread: bool,
+    /// new replies and prompts you have not seen (the taskbar badge adds these up)
+    pub notes: u32,
     pub side: Side,
+    /// The local model needs more free memory to go on (the engine's `ram_low`).
+    pub ram: Option<RamLow>,
+}
+
+/// "Your PC is short of memory": the programs using the most, each with an End button.
+#[derive(Clone, Debug, Default)]
+pub struct RamLow {
+    /// MB free now, and MB the model needs free to go on
+    pub free: u64,
+    pub need: u64,
+    pub programs: Vec<(String, u64)>,
+    pub status: String,
+    /// a program was ended, or you chose to wait: the buttons are done
+    pub settled: bool,
+}
+
+/// A sub-agent or background task the CLI reported.
+#[derive(Clone, Debug)]
+pub struct BgTask {
+    /// the sub-agent's kind ("Explore", "general-purpose"…), or "task" for a background command
+    pub kind: String,
+    pub desc: String,
+    /// its latest progress line
+    pub last: String,
+    pub started: Instant,
+    pub done: bool,
+    pub tools: u64,
+    pub tokens: u64,
 }
 
 #[derive(Default)]
@@ -74,6 +118,24 @@ pub struct Side {
     pub draft: String,
     pub items: Vec<(bool, String)>,
     pub waiting: bool,
+    /// the answer as it streams in (local chats)
+    pub partial: Option<String>,
+    /// the question being answered now, its model, and whether it drafts a request for the main chat
+    pub pending: Option<(String, String, bool)>,
+    /// earlier questions and answers with the model they were asked of (sent back as history)
+    pub log: Vec<(String, String, String)>,
+    /// a request for the main chat, ready to review and send
+    pub for_main: Option<String>,
+}
+
+/// "Tell the main chat…", "/main …" or the Arabic forms: the side answer becomes a request to review
+/// and send to the main chat (the WPF Studio's WantsMainDraft).
+pub fn wants_main_draft(q: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)^(?:/main\s+|(?:(?:please|now|can you|could you|go ahead and|ok|yes)[, ]+)*(?:tell|send|forward|pass|relay|convey|ask|share|submit)\b[^\n]{0,180}?\b(?:the |my )?main (?:chat|assistant|agent|conversation|thread)\b|(?:(?:ممكن|لو سمحت|طيب|تمام|دلوقتي)\s+)*(?:ابعت|ابعث|أرسل|ارسل|قول|بلغ|بلّغ|انقل).{0,140}?(?:الشات|شات|المحادثة|محادثة|المساعد|مساعد)\s*(?:الرئيسي|الأساسي|الاساسي))").unwrap()
+    })
+    .is_match(q)
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -134,14 +196,22 @@ impl Tab {
             last_stats: None,
             draft: String::new(),
             files: Vec::new(),
+            notes: 0,
             suggestion: None,
+            ideas: Vec::new(),
+            read_upto: None,
+            new_from: None,
             started: None,
             streamed: Default::default(),
             open_text: false,
             dormant: None,
+            claude: String::new(),
+            limit: None,
+            bg: Default::default(),
             pending_send: None,
             unread: false,
             side: Side::default(),
+            ram: None,
         }
     }
 
@@ -151,6 +221,15 @@ impl Tab {
 
     pub fn is_local(&self) -> bool {
         self.model().starts_with("local:")
+    }
+
+    /// A file card for this file, once per chat (a picture that changed shows again).
+    fn show_media(&mut self, path: String) {
+        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis()).unwrap_or(0);
+        if self.streamed.insert(format!("media|{}|{stamp}", path.to_lowercase())) {
+            self.items.push(Item::Media { path });
+            self.open_text = false;
+        }
     }
 
     fn assistant(&mut self) -> &mut Item {
@@ -174,6 +253,9 @@ impl Tab {
 
     /// Apply one engine event.
     pub fn apply(&mut self, ev: &Value) {
+        if crate::cards::observe(self, ev) {
+            return;
+        }
         let kind = s(ev, "type");
         let top = ev.get("parent_tool_use_id").is_none_or(Value::is_null);
         match kind.as_str() {
@@ -271,6 +353,14 @@ impl Tab {
                             *result = Some(short(&text, 4000));
                             *error = err;
                         }
+                        // screenshots the tool returned, and pictures it just wrote on this PC
+                        let mut shots = p.get("content").map(crate::shots::inline).unwrap_or_default();
+                        if self.is_local() && !err {
+                            shots.extend(crate::shots::tool_files(&text));
+                        }
+                        for f in shots {
+                            self.show_media(f);
+                        }
                     }
                 }
                 self.phase = "Working".into();
@@ -281,6 +371,10 @@ impl Tab {
                 self.phase.clear();
                 let secs = ev.get("duration_ms").and_then(Value::as_f64).unwrap_or(0.0) / 1000.0;
                 let out = ev.pointer("/usage/output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                let in_tokens = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                    .iter()
+                    .filter_map(|k| ev.get("usage").and_then(|u| u.get(*k)).and_then(Value::as_u64))
+                    .sum::<u64>();
                 let tps = Some(self.live.tps).filter(|t| *t > 0.0).or_else(|| self.last_stats.take().and_then(|v| v.get("tps").and_then(Value::as_f64)));
                 let cost = ev.get("total_cost_usd").and_then(Value::as_f64).filter(|_| !self.is_local());
                 let subtype = s(ev, "subtype");
@@ -288,7 +382,15 @@ impl Tab {
                     let r = s(ev, "result");
                     self.note(NoteKind::Error, if r.is_empty() { "The reply ended with an error." } else { &r });
                 }
-                self.items.push(Item::Done { secs, tps, out_tokens: out, cost, subtype });
+                // files the answer shares on this PC get a card each
+                if self.is_local()
+                    && let Some(Item::Assistant { text, .. }) = self.items.iter().rev().find(|i| matches!(i, Item::Assistant { .. }))
+                {
+                    for f in crate::shots::shared_files(&text.clone()) {
+                        self.show_media(f);
+                    }
+                }
+                self.items.push(Item::Done { secs, tps, out_tokens: out, cost, subtype, in_tokens });
                 self.started = None;
                 self.live = Live::default();
                 self.unread = true;
@@ -322,14 +424,12 @@ impl Tab {
                     self.last_stats = Some(ev.clone());
                 }
             }
-            "prompt_suggestion" => {
-                let t = s(ev, "suggestion");
-                if !t.is_empty() {
-                    self.suggestion = Some(t);
-                }
-            }
             "app" => self.status = s(ev, "text"),
             "app_note" => self.note(NoteKind::Info, &s(ev, "text")),
+            "ram_low" => {
+                let programs = ev["programs"].as_array().into_iter().flatten().map(|p| (s(p, "name"), p["mb"].as_u64().unwrap_or(0))).filter(|p| !p.0.is_empty()).collect();
+                self.ram = Some(RamLow { free: ev["free"].as_u64().unwrap_or(0), need: ev["need"].as_u64().unwrap_or(0), programs, status: String::new(), settled: false });
+            }
             "translation" => self.note(NoteKind::Translation, &s(ev, "text")),
             "app_error" => {
                 self.busy = false;
@@ -341,7 +441,10 @@ impl Tab {
                 self.asks.clear();
                 self.note(NoteKind::Stopped, &s(ev, "text"));
             }
-            "limit" => self.note(NoteKind::Error, &format!("Usage limit reached: {}", s(ev, "text"))),
+            "limit" => {
+                self.limit = Some(s(ev, "text"));
+                self.note(NoteKind::Error, &format!("Usage limit reached: {}", s(ev, "text")));
+            }
             "stderr" => {
                 let t = s(ev, "text");
                 if t.to_lowercase().contains("error") && !t.contains("unrecognized_model") {
@@ -351,7 +454,14 @@ impl Tab {
             "studio_steer" => self.note(NoteKind::Info, &format!("Sent into the running task: {}", s(ev, "text"))),
             "system" => match s(ev, "subtype").as_str() {
                 "compact_boundary" => self.note(NoteKind::Info, "The conversation was compacted to keep going."),
-                "init" => self.status = format!("Connected · {}", s(ev, "model")),
+                st @ ("task_started" | "task_progress" | "task_notification") => self.background(st, ev),
+                "init" => {
+                    self.status = format!("Connected · {}", s(ev, "model"));
+                    let sid = s(ev, "session_id");
+                    if !sid.is_empty() {
+                        self.claude = sid;
+                    }
+                }
                 _ => {}
             },
             _ => {}
@@ -386,5 +496,73 @@ impl Tab {
             }
         }
         out
+    }
+}
+
+impl Tab {
+    /// How many sub-agents and background tasks are still working.
+    pub fn helpers(&self) -> usize {
+        self.bg.values().filter(|b| !b.done).count()
+    }
+
+    /// The CLI's `system/task_*` events: a helper started, made progress, or finished.
+    fn background(&mut self, st: &str, ev: &Value) {
+        let id = s(ev, "task_id");
+        if id.is_empty() {
+            return;
+        }
+        let kind = {
+            let k = s(ev, "subagent_type");
+            if k.is_empty() { self.bg.get(&id).map(|b| b.kind.clone()).unwrap_or_else(|| "task".into()) } else { k }
+        };
+        let b = self.bg.entry(id.clone()).or_insert_with(|| BgTask { kind: kind.clone(), desc: s(ev, "description"), last: String::new(), started: Instant::now(), done: false, tools: 0, tokens: 0 });
+        if let Some(u) = ev.get("usage") {
+            b.tools = u["tool_uses"].as_u64().unwrap_or(b.tools);
+            b.tokens = u["total_tokens"].as_u64().unwrap_or(b.tokens);
+        }
+        match st {
+            "task_progress" => {
+                let d = s(ev, "description");
+                if !d.is_empty() {
+                    b.last = d;
+                }
+            }
+            "task_notification" => {
+                let status = s(ev, "status");
+                if status != "running" && status != "pending" && !b.done {
+                    b.done = true;
+                    let secs = b.started.elapsed().as_secs();
+                    let who = if b.kind == "task" { "Background task".to_string() } else { format!("Sub-agent {}", b.kind.rsplit(':').next().unwrap_or(&b.kind)) };
+                    let what = if b.desc.is_empty() { String::new() } else { format!(" ({})", short(&b.desc, 60)) };
+                    let sum = s(ev, "summary");
+                    let tail = if sum.is_empty() { String::new() } else { format!(": {}", short(&sum, 300)) };
+                    let kind = if status == "completed" { NoteKind::Info } else { NoteKind::Error };
+                    let text = format!("{who}{what} {status} after {}:{:02}{tail}", secs / 60, secs % 60);
+                    self.note(kind, &text);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+#[cfg(test)]
+mod bg_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn helpers_are_counted_until_they_finish() {
+        let mut t = Tab::new(1, "x");
+        t.apply(&json!({"type": "system", "subtype": "task_started", "task_id": "a", "subagent_type": "Explore", "description": "find the parser"}));
+        t.apply(&json!({"type": "system", "subtype": "task_started", "task_id": "b", "description": "npm test"}));
+        assert_eq!(t.helpers(), 2);
+        t.apply(&json!({"type": "system", "subtype": "task_progress", "task_id": "a", "description": "Reading src/parse.rs"}));
+        assert_eq!(t.bg["a"].last, "Reading src/parse.rs");
+        t.apply(&json!({"type": "system", "subtype": "task_notification", "task_id": "a", "status": "completed", "summary": "parse() is in src/parse.rs"}));
+        assert_eq!(t.helpers(), 1);
+        let said = t.items.iter().any(|i| matches!(i, Item::Note { text, .. } if text.contains("Sub-agent Explore") && text.contains("parse() is in src/parse.rs")));
+        assert!(said);
+        t.apply(&json!({"type": "system", "subtype": "task_notification", "task_id": "b", "status": "failed"}));
+        assert_eq!(t.helpers(), 0);
     }
 }

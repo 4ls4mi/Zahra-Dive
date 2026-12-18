@@ -56,7 +56,7 @@ The bubble shows what she is doing at a glance: it ripples while she listens, an
 
 ### She uses your PC without taking your mouse
 
-Zahra clicks, types, scrolls, presses keys and drags **in the background**, inside the app she is working on. You can keep working, browsing or watching a video meanwhile. Her own pointer flies to each spot and shows every action: a ripple for a click, a box for a drag, a squeeze for a key press.
+Zahra clicks, types, scrolls, presses keys and drags **in the background**, inside the app she is working on. You can keep working, browsing or watching a video meanwhile. Her own pointer flies to each spot and shows every action: a ripple for a click, a box for a drag, a squeeze for a key press. Her marker is drawn only inside the window she is working in, never over the rest of your desktop, and pages she opens in her hidden browser can no longer lock or trap your cursor.
 
 <p align="center"><img src="docs/media/cursor-actions.gif" alt="Zahra's pointer clicking, dragging a selection, typing and scrolling" width="640"></p>
 
@@ -120,7 +120,8 @@ When a new version is out, a card appears beside the bubble once she is idle. Ch
 
   <p align="center"><img src="docs/media/pill-edges.png" alt="The label staying on screen at the left and right edges" width="720"></p>
 
-- Arabic is joined and laid out right to left properly, never as broken separate letters.
+- Arabic is joined and laid out right to left properly, never as broken separate letters, also while you type a command to her.
+- Opened from ALSAMI AI Code Studio's Zahra switch, she closes when that Studio closes.
 - Say "stop", press Esc, or click the stop button on her label, and she stops at once.
 - **New conversation** in her menu makes her forget earlier requests, whichever brain she uses.
 
@@ -218,6 +219,7 @@ Open the menu and pick **Hears**. Choose only the languages you speak: with fewe
 - **Answer with**: text on the desktop, her voice, or both.
 - **Talking voice**: **Microsoft voices** (clearer and more natural, with Egyptian Arabic "Hoda" and Arabic "Naayf") or **Windows basic** (the classic voices, English only on many PCs). Both are built into Windows; nothing is downloaded.
 - **Speed**: fast or careful.
+- **Microphone**: the Windows default or a microphone you pick.
 - **Hears**: the languages she listens for. Fewer languages are quicker and get mixed up less.
 - **Reacts to**: any speech, or only when you say her name.
 - **Ask before risky steps**: on screen, by voice, or both.
@@ -261,7 +263,7 @@ cargo build --release --workspace
 Installer:
 
 ```powershell
-iscc /DVersion=0.1.3 installer\zahra.iss
+iscc /DVersion=0.1.6 installer\zahra.iss
 ```
 
 The program is shared with ALSAMI AI Code Studio (`AlsamiStudio.exe`); `--deskdive` opens Zahra. The workspace has three crates:
@@ -284,8 +286,8 @@ To test a second copy beside an installed one, set `CODE_STUDIO_PORT` (her engin
 Push a tag that matches the version in `Cargo.toml`:
 
 ```powershell
-git tag v0.1.3
-git push origin v0.1.3
+git tag v0.1.6
+git push origin v0.1.6
 ```
 
 GitHub Actions builds the app, makes the installer and publishes the release. Installed copies notice it within a few hours.

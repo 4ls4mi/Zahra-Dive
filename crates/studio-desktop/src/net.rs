@@ -13,6 +13,12 @@ pub enum Msg {
     Engine(Result<String, String>),
 }
 
+/// Two spellings of one folder (case, slashes, a trailing slash).
+fn same_folder(a: &str, b: &std::path::Path) -> bool {
+    let norm = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    norm(a) == norm(&b.to_string_lossy())
+}
+
 /// What a reply belongs to.
 #[derive(Clone, Debug)]
 pub enum Tag {
@@ -25,8 +31,14 @@ pub enum Tag {
     Saved,
     Export,
     Side { local: u64 },
+    /// part of a side answer, still being written
+    SidePartial { local: u64 },
     Usage,
     Limits,
+    /// a reply kept as it is under this name in `Studio::data` (errors as {"error": …})
+    Data(String),
+    /// the answer to ending a program for memory (the RAM card)
+    RamEnd { local: u64, name: String },
     Quiet,
     Note(String),
 }
@@ -39,6 +51,21 @@ pub struct Net {
     pub tx: Sender<Msg>,
     pub rx: Receiver<Msg>,
     pub ctx: egui::Context,
+}
+
+/// Python and the Studio folder for the full engine, unless the user chose the Rust engine
+/// (`"engine": "rust"` in settings, or `STUDIO_ENGINE=rust`) or Python or server.py is missing.
+fn brain_engine(root: Option<&std::path::Path>) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let root = root?.to_path_buf();
+    let paths = studio_core::Paths::new(root.clone());
+    let chosen = std::env::var("STUDIO_ENGINE").ok().or_else(|| {
+        let text = std::fs::read_to_string(paths.data.join("settings.json")).ok()?;
+        serde_json::from_str::<Value>(&text).ok()?.get("engine")?.as_str().map(str::to_string)
+    });
+    if chosen.as_deref() == Some("rust") || !root.join("app").join("server.py").is_file() {
+        return None;
+    }
+    Some((paths.python()?, root))
 }
 
 impl Net {
@@ -56,16 +83,64 @@ impl Net {
         }
     }
 
-    /// Use a running engine (taking it over) or start the Rust engine next to this app.
+    /// Use a running engine (taking it over) or start the Rust engine next to this app. With Code Studio
+    /// on this PC, Zahra runs on the Studio's own engine (its local models, chats and settings), as the
+    /// Studio's orb always did. An engine that serves another folder is never adopted.
     pub fn start_engine(&self, root: Option<std::path::PathBuf>) {
         let (http, base, port, tx, ctx) = (self.http.clone(), self.base.clone(), self.port, self.tx.clone(), self.ctx.clone());
+        let studio = studio_core::Paths::studio_root();
+        let studio_engine = studio.as_ref().map(|r| r.join("app").join("rust").join("dist").join("studio-engine.exe")).filter(|e| e.is_file());
+        let root = studio.or(root);
         self.rt.spawn(async move {
             let open = |p: u16| async move {
                 tokio::time::timeout(Duration::from_millis(200), tokio::net::TcpStream::connect(("127.0.0.1", p))).await.is_ok_and(|r| r.is_ok())
             };
             let me = std::process::id();
-            if !open(port).await {
-                let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("studio-engine.exe")));
+            if open(port).await {
+                if let Some(want) = &root {
+                    let have = match http.get(format!("{base}/api/engine")).send().await {
+                        Ok(r) => r.json::<Value>().await.ok().and_then(|v| v.get("root").and_then(Value::as_str).map(str::to_string)),
+                        Err(_) => None,
+                    };
+                    if let Some(have) = have.filter(|h| !same_folder(h, want)) {
+                        let _ = tx.send(Msg::Engine(Err(format!(
+                            "Port {port} is taken by the engine of another copy ({have}). Close that app, then reopen this one."
+                        ))));
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+            } else if let Some((py, r)) = brain_engine(root.as_deref()) {
+                // The full engine (server.py): planner and questionnaire, brief, blueprint, skills and
+                // agents, review and test loop. The Rust engine answers chats without any of that, so it
+                // runs only when Python is missing or the user picks it ("engine": "rust").
+                let mut cmd = std::process::Command::new(py);
+                cmd.arg("-I").arg(r.join("app").join("server.py"))
+                    .args(["--no-window", "--parent", &me.to_string()])
+                    .env("CODE_STUDIO_PORT", port.to_string())
+                    .env("CODE_STUDIO_ROOT", &r)
+                    .current_dir(&r)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+                if let Err(e) = cmd.spawn() {
+                    let _ = tx.send(Msg::Engine(Err(format!("Could not start the engine: {e}"))));
+                    ctx.request_repaint();
+                    return;
+                }
+                for _ in 0..300 {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    if open(port).await {
+                        break;
+                    }
+                }
+            } else {
+                let exe = studio_engine.or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("studio-engine.exe"))));
                 let Some(exe) = exe.filter(|e| e.is_file()) else {
                     let _ = tx.send(Msg::Engine(Err("studio-engine.exe was not found next to the app.".into())));
                     ctx.request_repaint();
@@ -96,7 +171,7 @@ impl Net {
             let _ = http.post(format!("{base}/api/adopt")).json(&json!({"pid": me})).send().await;
             let kind = match http.get(format!("{base}/api/engine")).send().await {
                 Ok(r) if r.status().is_success() => "Rust engine".to_string(),
-                _ => "classic engine".to_string(),
+                _ => "full engine".to_string(),
             };
             let _ = tx.send(Msg::Engine(Ok(kind)));
             ctx.request_repaint();

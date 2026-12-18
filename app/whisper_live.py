@@ -53,8 +53,28 @@ def free_gpu_mb() -> int:
         return 0
 
 
+def local_model_in_use() -> bool:
+    """True when the chat model runs on this PC (Basalt or llama.cpp): its expert cache takes every free MB
+    of the graphics card, and 2.5 GB held here halves its writing speed. Dictation then uses the processor.
+    STUDIO_WHISPER_GPU=1 forces the graphics card anyway."""
+    if os.environ.get("STUDIO_WHISPER_GPU") == "1":
+        return False
+    try:
+        settings = json.loads((Path(__file__).resolve().parent.parent / "app-data" / "settings.json").read_text(encoding="utf-8"))
+        if str(settings.get("model", "")).startswith("local:"):
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.lower()
+        return "basalt.exe" in out or "llama-server.exe" in out
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def load(model_dir: str) -> tuple[WhisperModel, str]:
-    if free_gpu_mb() > 2200:
+    if not local_model_in_use() and free_gpu_mb() > 2200:
         try:
             m = WhisperModel(model_dir, device="cuda", compute_type="float16")
             m.transcribe(np.zeros(RATE, np.float32), language="en", beam_size=1)  # warm up

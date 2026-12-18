@@ -15,6 +15,8 @@ pub struct App {
     pub sessions: parking_lot::Mutex<Vec<Arc<Session>>>,
     pub model: Model,
     pub parent: AtomicU32,
+    /// Every app that uses this engine (the one that started it and each that adopted it).
+    pub users: parking_lot::Mutex<Vec<u32>>,
     pub legacy: crate::legacy::Legacy,
     auth: parking_lot::Mutex<(Option<Instant>, Value, bool)>,
     gpt: parking_lot::Mutex<(Option<Instant>, Vec<String>)>,
@@ -32,9 +34,20 @@ impl App {
             sessions: parking_lot::Mutex::new(Vec::new()),
             model: Model::default(),
             parent: AtomicU32::new(0),
+            users: parking_lot::Mutex::new(Vec::new()),
             auth: parking_lot::Mutex::new((None, json!({}), false)),
             gpt: parking_lot::Mutex::new((None, Vec::new())),
         })
+    }
+
+    /// Add an app to the ones this engine lives for. True for the first one (start watching then).
+    pub fn add_user(&self, pid: u32) -> bool {
+        let mut users = self.users.lock();
+        let first = users.is_empty();
+        if !users.contains(&pid) {
+            users.push(pid);
+        }
+        first
     }
 
     pub fn session(&self, id: &str) -> Option<Arc<Session>> {
