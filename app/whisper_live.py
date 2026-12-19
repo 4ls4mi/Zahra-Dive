@@ -54,17 +54,12 @@ def free_gpu_mb() -> int:
 
 
 def local_model_in_use() -> bool:
-    """True when the chat model runs on this PC (Basalt or llama.cpp): its expert cache takes every free MB
-    of the graphics card, and 2.5 GB held here halves its writing speed. Dictation then uses the processor.
-    STUDIO_WHISPER_GPU=1 forces the graphics card anyway."""
+    """True while the chat model actually runs on this PC (Basalt or llama.cpp): its expert cache takes every free
+    MB of the graphics card, and 2.5 GB held here halves its writing speed. Speech then uses the processor.
+    A local model that is only chosen in settings (not loaded) does not count: speech then gets the graphics card,
+    which hears you many times faster. STUDIO_WHISPER_GPU=1 forces the graphics card anyway."""
     if os.environ.get("STUDIO_WHISPER_GPU") == "1":
         return False
-    try:
-        settings = json.loads((Path(__file__).resolve().parent.parent / "app-data" / "settings.json").read_text(encoding="utf-8"))
-        if str(settings.get("model", "")).startswith("local:"):
-            return True
-    except (OSError, ValueError):
-        pass
     try:
         out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=5,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.lower()
@@ -249,6 +244,7 @@ def fast_loop(buf: bytearray, lock: threading.Lock, done: threading.Event, trans
     history: list[float] = []                  # recent 100 ms levels, speech and quiet alike
     step = 0.25 if gpu else 0.7
     last_text, same_since, last_read = "", 0.0, 0.0
+    signalled = False                          # "speech" sent for this phrase (the orb shows it at once)
 
     def frames(pcm: bytes) -> list[float]:
         out = []
@@ -272,9 +268,13 @@ def fast_loop(buf: bytearray, lock: threading.Lock, done: threading.Event, trans
                 with lock:
                     del buf[:len(pcm) - RATE * 2]
             last_text = ""
+            signalled = False
             if finished:
                 break
             continue
+        if not signalled:
+            signalled = True
+            send("speech")   # a voice: the orb shows that it hears you before any words are read
         quiet = max(floor * 1.8, speech * 0.6)
         tail = lv[-5:]                               # the last half second
         spoken = (len(lv) - loud[0]) / 10            # seconds since speech began
@@ -295,6 +295,7 @@ def fast_loop(buf: bytearray, lock: threading.Lock, done: threading.Event, trans
             if final:
                 send("final", final)
             last_text, same_since = "", 0.0
+            signalled = False
             if finished:
                 break
 

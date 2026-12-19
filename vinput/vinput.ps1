@@ -524,7 +524,21 @@ switch ($Cmd) {
             $prof = Join-Path $aiRoot 'firefox'; New-Item -ItemType Directory -Force $prof | Out-Null
             $rest = @('-no-remote', '-profile', $prof) + $(if ($private) { @('-private-window') } else { @() }) + $rest
         }
-        if (Test-Path -LiteralPath $exe) { $exe = (Resolve-Path -LiteralPath $exe).Path } else { $c = Get-Command $exe -ErrorAction SilentlyContinue; if ($c) { $exe = $c.Source } else { Fail "program not found: $exe" 1 } }
+        # Browsers are rarely on PATH: also look in Windows' App Paths and the usual install folders.
+        $found = $null
+        if (Test-Path -LiteralPath $exe) { $found = (Resolve-Path -LiteralPath $exe).Path }
+        if (!$found) { $c = Get-Command $exe -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { $found = $c.Source } }
+        if (!$found) { $leaf = [IO.Path]::GetFileName($exe); if ($leaf -notlike '*.exe') { $leaf += '.exe' }
+            foreach ($k in "HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\$leaf", "HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths\$leaf") {
+                $v = (Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)'; if ($v -and (Test-Path -LiteralPath $v.Trim('"'))) { $found = $v.Trim('"'); break } } }
+        if (!$found) { $sub = @{ 'msedge.exe' = 'Microsoft\Edge\Application'; 'chrome.exe' = 'Google\Chrome\Application'; 'brave.exe' = 'BraveSoftware\Brave-Browser\Application'; 'firefox.exe' = 'Mozilla Firefox' }[[IO.Path]::GetFileName($exe) + $(if ($exe -notlike '*.exe') { '.exe' })]
+            if ($sub) { foreach ($base in ${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA) { $t = Join-Path $base (Join-Path $sub ($bname + '.exe')); if ($base -and (Test-Path -LiteralPath $t)) { $found = $t; break } } } }
+        if (!$found) { Fail "program not found: $exe" 1 }
+        $exe = $found
+        # A local file for a browser becomes a file:/// link (a bare name would be read as a web address).
+        if ($bname -in 'msedge', 'chrome', 'brave', 'vivaldi', 'opera', 'firefox') {
+            $rest = @($rest | ForEach-Object { if ($_ -notlike '-*' -and $_ -notmatch '^[a-z][a-z0-9+.-]*://' -and (Test-Path -LiteralPath (Join-Path $(if ($cwd) { $cwd } else { (Get-Location).Path }) $_) -PathType Leaf)) {
+                ([Uri](Resolve-Path -LiteralPath (Join-Path $(if ($cwd) { $cwd } else { (Get-Location).Path }) $_)).Path).AbsoluteUri } else { $_ } }) }
         function Quote([string]$s) { if ($s -ne '' -and $s -notmatch '[\s"]') { return $s }; '"' + (($s -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
         $line = ((@($exe) + $rest) | ForEach-Object { Quote $_ }) -join ' '
         $np = [VIn]::Start($exe, $line, $cwd, [int16]$show)
@@ -546,7 +560,7 @@ switch ($Cmd) {
         Finish $res
     }
     'browser' {
-        $br = @($R); if (!$br.Count) { Fail 'usage: vinput browser open <url|file> | fill <field> <value> | click <text|x,y> | scroll <dy> [dx] | press <key> | eval <js> | text | shot [file]' 1 }
+        $br = @($R); if (!$br.Count) { Fail 'usage: vinput browser open <url|file> | fill <field> <value> | click <text|x,y> | scroll <dy> [dx] | press <key> | eval <js> | text | shot [file] | clip [seconds] [file.mp4] | upload <file> [css] | show --user-asked | hide' 1 }
         if ($br[0] -eq 'scroll') { $br = @('wheel') + @($br | Select-Object -Skip 1) }
         if ($br[0] -eq 'fill') {
             if ("$($br[1])" -match '(?i)pass(word|code)') { Fail 'password field: the agent never types secrets. Ask the user to type it themselves.' 6 }
@@ -554,7 +568,8 @@ switch ($Cmd) {
             $br = @($br | Where-Object { $_ -ne '--user-approved' })
         }
         $logArgs = @($br | Select-Object -First 2); if ($br.Count -gt 2) { $logArgs += "<$(([string]($br[2..($br.Count - 1)] -join ' ')).Length) chars>" }
-        if ($br[0] -eq 'show' -and $br -notcontains '--user-asked') { Fail 'the Studio browser stays headless; a visible browser window only when the user asks: vinput browser show --user-asked' 1 }
+        # The AI's own checks run headless (STUDIO_BROWSER_HEADLESS=1, Studio's default); `show --user-asked` puts the
+        # browser on screen, centred, for an errand or a page the owner wants to see (pages fake pointer lock either way).
         $br = @($br | Where-Object { $_ -ne '--user-asked' })
         if ($br -contains '--overlay') { $env:VINPUT_MARKER = '1'; $br = @($br | Where-Object { $_ -ne '--overlay' }) }   # marker drawn inside the page
         $node = Get-ChildItem (Join-Path $PSScriptRoot '..\node-v*-win-x64\node.exe') -ErrorAction SilentlyContinue | Select-Object -First 1

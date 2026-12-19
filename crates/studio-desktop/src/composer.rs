@@ -596,6 +596,7 @@ pub(crate) fn composer(ui: &mut egui::Ui, tab: &mut Tab, models: &[Value], modes
     if let Some((idx, allow, scope)) = answer {
         actions.push(Action::Answer { tab: local, idx, allow, scope });
     }
+    queued_list(ui, tab, actions);
     // Activity line (also while only its helpers are still working)
     let helpers = tab.helpers();
     if tab.busy || helpers > 0 {
@@ -834,8 +835,8 @@ pub(crate) fn composer(ui: &mut egui::Ui, tab: &mut Tab, models: &[Value], modes
             "Ask a side question\u{2026}  (Esc returns to the main chat)".to_string()
         } else if let Some(g) = &ghost {
             format!("{g}   \u{21E5} Tab")
-        } else if tab.busy && tab.is_local() {
-            "Add to the running task (it continues)\u{2026}".to_string()
+        } else if tab.busy {
+            "Waits until the task finishes (Ctrl+Enter sends now)\u{2026}".to_string()
         } else {
             "Message ALSAMI AI\u{2026}".to_string()
         };
@@ -920,7 +921,8 @@ pub(crate) fn composer(ui: &mut egui::Ui, tab: &mut Tab, models: &[Value], modes
         });
         let focused = out.response.has_focus();
         if focused && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
-            actions.push(if side { Action::SideAsk(local) } else { Action::Send(local) });
+            let now = !side && tab.busy && ui.input(|i| i.modifiers.command);
+            actions.push(if side { Action::SideAsk(local) } else if now { Action::SendNow(local) } else { Action::Send(local) });
         }
         if side && focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             tab.side.open = false;
@@ -1040,6 +1042,7 @@ pub(crate) fn composer(ui: &mut egui::Ui, tab: &mut Tab, models: &[Value], modes
             }
         });
     });
+    queued_badge(ui, tab, boxed.response.rect);
     if skin > 0 {
         // stars twinkle slowly (a few repaints a second); with every light held still they rest
         let still = lights.all_still();
@@ -1180,4 +1183,99 @@ fn side_skin(ui: &egui::Ui, glass: egui::layers::ShapeIdx, r: egui::Rect, design
         }
     }
     p.set(glass, Shape::Vec(back));
+}
+
+/// Messages waiting for the running task: a small badge on the message box's top-right corner with their
+/// count. Clicking it opens the list just above (each with Go to, and Send all now).
+fn queued_badge(ui: &mut egui::Ui, tab: &Tab, boxed: egui::Rect) {
+    let local = tab.local;
+    let open_id = egui::Id::new(("queued-open", local));
+    if tab.queued.is_empty() {
+        ui.ctx().data_mut(|d| d.remove::<bool>(open_id));
+        return;
+    }
+    let amber = Color32::from_rgb(0xFF, 0xC8, 0x6B);
+    let n = tab.queued.len();
+    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let what = if n == 1 { "1 message is".to_string() } else { format!("{n} messages are") };
+    let when = if tab.busy { "until this task finishes" } else if tab.hold_queue { "(the task was stopped)" } else { "to be sent" };
+    // the badge sits inside the box, in its top-right corner (clear of the status row above)
+    let badge = egui::Area::new(egui::Id::new(("queued-badge", local)))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(egui::pos2(boxed.right() - 12.0, boxed.top() + 10.0))
+        .show(ui.ctx(), |ui| {
+            let ink = Color32::from_rgb(0x2A, 0x1E, 0x08);
+            let mut job = egui::text::LayoutJob::default();
+            job.append(ic::HISTORY, 0.0, egui::TextFormat { font_id: egui::FontId::new(12.5, theme::icons()), color: ink, valign: egui::Align::Center, ..Default::default() });
+            job.append(&n.to_string(), 6.0, egui::TextFormat { font_id: egui::FontId::new(12.5, theme::bold()), color: ink, valign: egui::Align::Center, ..Default::default() });
+            let b = egui::Button::new(job).fill(amber).stroke(Stroke::new(1.0, amber.gamma_multiply(0.6))).corner_radius(CornerRadius::same(11)).min_size(egui::vec2(44.0, 22.0));
+            ui.add(b).on_hover_text(format!("{what} waiting {when}. Click for the list."))
+        });
+    if badge.inner.clicked() {
+        open = !open;
+    }
+    if open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        open = false;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+}
+
+/// The waiting messages' list, opened from the badge: it takes its own place above the status line
+/// (the chat moves up), so it covers neither the messages nor the status and pause buttons.
+fn queued_list(ui: &mut egui::Ui, tab: &Tab, actions: &mut Vec<Action>) {
+    let local = tab.local;
+    let open_id = egui::Id::new(("queued-open", local));
+    if tab.queued.is_empty() || !ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
+        return;
+    }
+    let amber = Color32::from_rgb(0xFF, 0xC8, 0x6B);
+    let n = tab.queued.len();
+    let what = if n == 1 { "1 message is".to_string() } else { format!("{n} messages are") };
+    let when = if tab.busy { "until this task finishes" } else if tab.hold_queue { "(the task was stopped)" } else { "to be sent" };
+    egui::Frame::new()
+        .fill(fx::blend(theme::raised(), amber, 0.06))
+        .stroke(Stroke::new(1.0, amber.gamma_multiply(0.5)))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin { left: 14, right: 12, top: 8, bottom: 8 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{what} waiting {when}")).size(13.0).family(theme::bold()).color(amber));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::mini_button(ui, ic::CLOSE, "Close the list (Esc)").clicked() {
+                        ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+                    }
+                    let tip = if tab.busy { "End the current reply and send all of them now, together" } else { "Send all of them now, together" };
+                    if ui.add(egui::Button::new(RichText::new("Send all now").size(12.5).color(theme::on_accent())).fill(theme::accent()).corner_radius(CornerRadius::same(9))).on_hover_text(tip).clicked() {
+                        actions.push(Action::QueuedAll(local));
+                    }
+                });
+            });
+            egui::ScrollArea::vertical().id_salt(("queued-list", local)).max_height(4.0 * 30.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (k, q) in tab.queued.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let mut line: String = q.text.lines().next().unwrap_or_default().chars().take(90).collect();
+                        if line.chars().count() < q.text.chars().count() {
+                            line.push('\u{2026}');
+                        }
+                        if !q.files.is_empty() {
+                            line = format!("{line}  \u{1F4CE}{}", q.files.len());
+                        }
+                        ui.label(RichText::new(format!("{}.", k + 1)).size(12.5).color(theme::muted()));
+                        let lw = (ui.available_width() - 64.0).max(40.0);
+                        ui.allocate_ui_with_layout(egui::vec2(lw, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_width(lw);
+                            ui.add(egui::Label::new(RichText::new(line).size(12.5).color(theme::text())).truncate());
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(egui::Button::new(RichText::new("Go to").size(12.0)).corner_radius(CornerRadius::same(8))).on_hover_text("Show it in the chat").clicked() {
+                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("queued-goto", local)), q.id));
+                            }
+                        });
+                    });
+                }
+            });
+        });
+    ui.add_space(4.0);
 }

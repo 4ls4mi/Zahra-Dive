@@ -449,6 +449,8 @@ pub mod ic {
     pub const UPLOAD: &str = "\u{E898}";
     pub const DOWNLOAD: &str = "\u{E896}";
     pub const MIC: &str = "\u{E720}";
+    /// Send now: end the running reply and start with this message
+    pub const SEND_NOW: &str = "\u{EB9D}";
     pub const BACK: &str = "\u{E72B}";
     pub const FILE: &str = "\u{E8A5}";
     pub const DASH: &str = "\u{E9D9}";

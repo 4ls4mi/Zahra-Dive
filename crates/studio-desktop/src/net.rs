@@ -41,6 +41,8 @@ pub enum Tag {
     RamEnd { local: u64, name: String },
     Quiet,
     Note(String),
+    /// a message sent into a running task: "idle" means the task had just ended, so it is sent normally
+    Steer { local: u64, text: String },
 }
 
 pub struct Net {
@@ -88,7 +90,9 @@ impl Net {
     /// Studio's orb always did. An engine that serves another folder is never adopted.
     pub fn start_engine(&self, root: Option<std::path::PathBuf>) {
         let (http, base, port, tx, ctx) = (self.http.clone(), self.base.clone(), self.port, self.tx.clone(), self.ctx.clone());
-        let studio = studio_core::Paths::studio_root();
+        // Zahra on her own: her own Rust engine on her own port, never the Studio's folder or engine
+        let own = std::env::var_os("ZAHRA_OWN").is_some();
+        let studio = if own { None } else { studio_core::Paths::studio_root() };
         let studio_engine = studio.as_ref().map(|r| r.join("app").join("rust").join("dist").join("studio-engine.exe")).filter(|e| e.is_file());
         let root = studio.or(root);
         self.rt.spawn(async move {
@@ -110,7 +114,7 @@ impl Net {
                         return;
                     }
                 }
-            } else if let Some((py, r)) = brain_engine(root.as_deref()) {
+            } else if let Some((py, r)) = (!own).then(|| brain_engine(root.as_deref())).flatten() {
                 // The full engine (server.py): planner and questionnaire, brief, blueprint, skills and
                 // agents, review and test loop. The Rust engine answers chats without any of that, so it
                 // runs only when Python is missing or the user picks it ("engine": "rust").

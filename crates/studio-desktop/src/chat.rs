@@ -42,6 +42,17 @@ pub struct Live {
     pub tps: f64,
     pub output: u64,
     pub max: u64,
+    /// tokens of this task's finished model calls: a task of quick steps (each done within a second, before the
+    /// engine prints a live line) still counts up instead of freezing on the last long reply
+    pub finished: u64,
+}
+
+/// A message waiting for the running task to finish.
+#[derive(Clone, Debug)]
+pub struct Queued {
+    pub id: u64,
+    pub text: String,
+    pub files: Vec<String>,
 }
 
 pub struct Tab {
@@ -78,6 +89,15 @@ pub struct Tab {
     /// Sub-agents and background tasks still working (by task id), and the ones that finished.
     pub bg: std::collections::BTreeMap<String, BgTask>,
     pub pending_send: Option<(String, Vec<String>)>,
+    /// A message that replaces the running reply (attachments, a cloud chat, or Shift held): sent as soon as the
+    /// current reply has ended (`/redirect`), as the old Studio did.
+    pub after_turn: Option<(String, Vec<String>)>,
+    /// Messages written while a task runs: they wait here until it finishes (then go out together),
+    /// unless you send one now, add it to the running task, or remove it.
+    pub queued: Vec<Queued>,
+    pub next_queued: u64,
+    /// after Stop the waiting messages stay until you send them
+    pub hold_queue: bool,
     pub unread: bool,
     /// new replies and prompts you have not seen (the taskbar badge adds these up)
     pub notes: u32,
@@ -209,6 +229,10 @@ impl Tab {
             limit: None,
             bg: Default::default(),
             pending_send: None,
+            after_turn: None,
+            queued: Vec::new(),
+            next_queued: 0,
+            hold_queue: false,
             unread: false,
             side: Side::default(),
             ram: None,
@@ -348,7 +372,15 @@ impl Tab {
                     if s(&p, "type") == "tool_result" {
                         let id = s(&p, "tool_use_id");
                         let text = result_text(&p);
-                        let err = p.get("is_error").is_some_and(|v| v == true);
+                        let mut err = p.get("is_error").is_some_and(|v| v == true);
+                        // the Studio's own step-order checks (read the photo first, ...) are guidance, not failures
+                        let text = match studio_check(&text) {
+                            Some(t) if err => {
+                                err = false;
+                                t
+                            }
+                            _ => text,
+                        };
                         if let Some(Item::Tool { result, error, .. }) = self.tool_mut(&id) {
                             *result = Some(short(&text, 4000));
                             *error = err;
@@ -410,12 +442,25 @@ impl Tab {
             }
             "model_stats" => {
                 if ev.get("live").is_some_and(|v| v == true) {
+                    let tps = ev.get("tps").and_then(Value::as_f64).unwrap_or(0.0);
                     self.live = Live {
-                        tps: ev.get("tps").and_then(Value::as_f64).unwrap_or(0.0),
-                        output: ev.get("output").and_then(Value::as_u64).unwrap_or(0),
+                        // a call's first line reads 0 t/s: keep the last real speed
+                        tps: if tps > 0.0 { tps } else { self.live.tps },
+                        output: self.live.finished + ev.get("output").and_then(Value::as_u64).unwrap_or(0),
                         max: ev.get("max").and_then(Value::as_u64).unwrap_or(0),
+                        finished: self.live.finished,
                     };
                 } else {
+                    // a finished model call while the task runs: add its tokens and speed to the live line
+                    if self.busy
+                        && let Some(out) = ev.get("output").and_then(Value::as_u64)
+                    {
+                        self.live.finished += out;
+                        self.live.output = self.live.finished;
+                        if let Some(t) = ev.get("tps").and_then(Value::as_f64).filter(|t| *t > 0.0) {
+                            self.live.tps = t;
+                        }
+                    }
                     // Final numbers can arrive after the result line: fill them in.
                     let tps = ev.get("tps").and_then(Value::as_f64);
                     if let Some(Item::Done { tps: slot @ None, .. }) = self.items.last_mut() {
@@ -451,7 +496,11 @@ impl Tab {
                     self.note(NoteKind::Error, &t);
                 }
             }
-            "studio_steer" => self.note(NoteKind::Info, &format!("Sent into the running task: {}", s(ev, "text"))),
+            "studio_steer" => self.note(NoteKind::Info, if s(ev, "stage") == "queued" {
+                "Added to the plan. Work starts with it."
+            } else {
+                "Delivered. It is applied at the next step, without stopping."
+            }),
             "system" => match s(ev, "subtype").as_str() {
                 "compact_boundary" => self.note(NoteKind::Info, "The conversation was compacted to keep going."),
                 st @ ("task_started" | "task_progress" | "task_notification") => self.background(st, ev),
@@ -564,5 +613,32 @@ mod bg_tests {
         assert!(said);
         t.apply(&json!({"type": "system", "subtype": "task_notification", "task_id": "b", "status": "failed"}));
         assert_eq!(t.helpers(), 0);
+    }
+}
+/// A tool call the Studio held back to keep the task in order (a PreToolUse hook refusal, such as
+/// "read the photo close-ups before writing the scene"): shown as a Studio check, not as an error.
+pub(crate) const STUDIO_CHECK: &str = "Studio check: ";
+pub(crate) fn studio_check(text: &str) -> Option<String> {
+    let t = text.trim_start();
+    let rest = t.strip_prefix("PreToolUse:")?;
+    let at = rest.find("hook error:")?;
+    let why = rest[at + "hook error:".len()..].trim();
+    // the real-input guard is a refusal the user should see as one
+    if why.is_empty() || why.contains("real-input") || why.contains("real mouse") {
+        return None;
+    }
+    Some(format!("{STUDIO_CHECK}{why}"))
+}
+
+#[cfg(test)]
+mod studio_check_tests {
+    use super::studio_check;
+    #[test]
+    fn study_first_hold_is_a_check_not_an_error() {
+        let t = "PreToolUse:Write hook error: Study the photo before building. Still unread (11 of 11): a.png";
+        assert_eq!(studio_check(t).as_deref(), Some("Studio check: Study the photo before building. Still unread (11 of 11): a.png"));
+        assert!(studio_check("Only the user can turn real mouse/keyboard input on.").is_none());
+        assert!(studio_check("PreToolUse:Bash hook error: Only the user can turn real mouse/keyboard input on.").is_none());
+        assert!(studio_check("File does not exist.").is_none());
     }
 }

@@ -26,6 +26,10 @@ pub fn studio_format() -> &'static str {
     &PROMPTS.studio_format
 }
 
+/// Local models (setting "concise_replies", on by default): brief thinking and short replies, the biggest
+/// speed-up there is. Same text as server.py's BRIEF_FORMAT.
+pub const BRIEF_FORMAT: &str = "Be brief, it makes you faster. Think in short keyword notes only: key facts, the plan, the decision; never restate the question, draft the reply in your thinking or repeat a check. Replies: the answer first, only what the user needs, no preamble, recap or filler; short lists over paragraphs. Go longer only when the user asks for detail or the task needs the full code, file or content. Brevity never skips the work, tests or checks.";
+
 /// What to run, where and with which environment.
 #[derive(Debug, Clone)]
 pub struct Spec {
@@ -98,6 +102,23 @@ pub fn tool_env(p: &Paths, engine_port: u16) -> HashMap<String, String> {
     env.remove("Path");
     env.insert("PATH".into(), path);
     env.insert("PLAYWRIGHT_BROWSERS_PATH".into(), tools.join("playwright").to_string_lossy().into());
+    // The AI's own tests, screenshots and clips run headless (no window); "browse show" opens one when asked.
+    if crate::settings::load(p).get("ai_browser_headless").and_then(Value::as_bool).unwrap_or(true) {
+        env.insert("STUDIO_BROWSER_HEADLESS".into(), "1".into());
+    } else {
+        env.remove("STUDIO_BROWSER_HEADLESS");
+    }
+    // Every Playwright browser the AI's own scripts start fakes pointer lock (a real one traps the owner's cursor,
+    // in invisible borders when headless) and opens visible in the middle of the screen.
+    let guard = tools.join("bin").join("studio-playwright.cjs");
+    let opts = env.get("NODE_OPTIONS").cloned().unwrap_or_default();
+    if guard.exists() {
+        // Forward slashes: Node reads a backslash in NODE_OPTIONS as an escape, so a Windows path falls apart
+        // and every node tool (scene-kit, previews) fails to start. An older entry for the guard is replaced.
+        let rest = node_options_without_guard(&opts);
+        let path = guard.to_string_lossy().replace('\\', "/");
+        env.insert("NODE_OPTIONS".into(), format!("{rest} --require \"{path}\"").trim().to_string());
+    }
     env.insert("CODE_STUDIO_ENGINE".into(), format!("http://127.0.0.1:{engine_port}"));
     env
 }
@@ -165,7 +186,9 @@ pub fn local_spec(p: &Paths, o: &Map<String, Value>, pin: &str, resume: &str, ta
         "--plugin-dir".into(), path(p.app.join("studio-plugin")),
     ];
     args.extend(specialist_plugins(p));
-    args.extend(["--append-system-prompt".into(), studio_format().into()]);
+    let brief = crate::settings::load(p).get("concise_replies").and_then(Value::as_bool).unwrap_or(true);
+    let format = if brief { format!("{} {}", studio_format(), BRIEF_FORMAT) } else { studio_format().to_string() };
+    args.extend(["--append-system-prompt".into(), format]);
     if o.get("chrome").is_some_and(|v| v == true) {
         args.push("--chrome".into());
     }
@@ -247,8 +270,10 @@ pub fn cloud_spec(p: &Paths, o: &Map<String, Value>, settings: &Map<String, Valu
             "--append-system-prompt".into(), PROMPTS.pc.clone(),
         ]);
         let tools = tool_env(p, engine_port);
-        for k in ["PATH", "PLAYWRIGHT_BROWSERS_PATH"] {
-            env.insert(k.into(), tools[k].clone());
+        for k in ["PATH", "PLAYWRIGHT_BROWSERS_PATH", "NODE_OPTIONS"] {
+            if let Some(v) = tools.get(k) {
+                env.insert(k.into(), v.clone());
+            }
         }
         env.insert("APPCTL_AGENT".into(), if gpt { "ChatGPT".into() } else { "Claude".into() });
         env.insert("BROWSE_SESSION".into(), tab.into());
@@ -266,4 +291,39 @@ pub fn cloud_spec(p: &Paths, o: &Map<String, Value>, settings: &Map<String, Valu
     }
     let _ = &PROMPTS.remote;
     Ok(Spec { program, args, cwd, env, label })
+}
+
+/// NODE_OPTIONS without any `--require` of studio-playwright.cjs (quoted or not).
+fn node_options_without_guard(opts: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut words = Vec::new();
+    let (mut cur, mut quoted) = (String::new(), false);
+    for ch in opts.chars() {
+        match ch {
+            '"' => { quoted = !quoted; cur.push(ch); }
+            c if c.is_whitespace() && !quoted => { if !cur.is_empty() { words.push(std::mem::take(&mut cur)); } }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() { words.push(cur); }
+    let mut i = 0;
+    while i < words.len() {
+        if words[i] == "--require" && words.get(i + 1).is_some_and(|w| w.contains("studio-playwright.cjs")) {
+            i += 2;
+            continue;
+        }
+        out.push(words[i].clone());
+        i += 1;
+    }
+    out.join(" ")
+}
+
+#[cfg(test)]
+mod node_options_tests {
+    #[test]
+    fn old_guard_entries_are_removed() {
+        let o = r#"--max-old-space-size=4096 --require "D:\a b\studio-playwright.cjs" --require x.cjs"#;
+        assert_eq!(super::node_options_without_guard(o), "--max-old-space-size=4096 --require x.cjs");
+        assert_eq!(super::node_options_without_guard(""), "");
+    }
 }

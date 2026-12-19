@@ -14,6 +14,7 @@ mod art;
 mod bginput;
 mod quick;
 mod cursor;
+mod cursorwatch;
 mod mcphost;
 mod orbtray;
 mod overlay;
@@ -83,6 +84,14 @@ pub enum Page {
 pub enum Action {
     NewChat,
     Send(u64),
+    /// Send now (Ctrl+Enter): while a task runs, end the current reply and start with this message
+    SendNow(u64),
+    /// a waiting message: send it now (ending the current reply), add it to the running local task, or remove it
+    QueuedNow { tab: u64, id: u64 },
+    QueuedJoin { tab: u64, id: u64 },
+    QueuedRemove { tab: u64, id: u64 },
+    /// every waiting message, together, now
+    QueuedAll(u64),
     /// send these words in that chat (Retry, Explain), leaving its message box as it is
     Say { tab: u64, text: String },
     Stop(u64),
@@ -196,6 +205,45 @@ pub struct Studio {
 }
 
 impl Studio {
+
+    /// Starts a reply for a message already shown in the chat (a new message, a steer that found the task
+    /// finished, or the message waiting for the running reply to end).
+    fn send_now(&mut self, local: u64, text: String, files: Vec<String>) {
+        let Some(t) = self.tab_mut(local) else { return };
+        let id = t.id.clone();
+        t.busy = true;
+        t.open_text = false;
+        t.started = Some(Instant::now());
+        t.phase = "Sending".into();
+        if id.is_empty() {
+            t.pending_send = Some((text, files));
+            if let Some((session, key)) = t.dormant.clone() {
+                let o = t.opts.clone();
+                let title = t.title.clone();
+                let mut body = json!({"resume": session, "chat_key": key, "title": title, "fresh_chat": false});
+                for k in ["model", "preset", "effort", "mode", "cwd"] {
+                    if let Some(v) = o.get(k).filter(|v| !v.is_null()) {
+                        body[k] = v.clone();
+                    }
+                }
+                t.dormant = None;
+                self.net.post("/api/session", body, Tag::Created { local });
+            }
+        } else {
+            self.net.post(&format!("/api/session/{id}/send"), json!({"text": text, "files": files}), Tag::Quiet);
+        }
+    }
+
+    /// Ends the running reply and starts with this message (already shown in the chat) once it has ended.
+    fn redirect_with(&mut self, local: u64, text: String, files: Vec<String>) {
+        let Some(t) = self.tab_mut(local) else { return };
+        let id = t.id.clone();
+        t.after_turn = Some((text, files));
+        t.phase = "Updating your request".into();
+        t.items.push(Item::Note { kind: NoteKind::Info, text: "Ending the current reply to start with this message\u{2026}".into() });
+        self.net.post(&format!("/api/session/{id}/redirect"), json!({}), Tag::Quiet);
+    }
+
     /// The DeskDive orb runs on its own; in Auto it follows the model of the chat open here.
     fn tell_orb(&mut self) {
         let Some(tab) = self.tabs.get(self.current) else { return };
@@ -492,6 +540,14 @@ impl Studio {
                         self.note_reply(local, preview, failed);
                     }
                 }
+                // the reply ended: the message that was waiting for it goes out now
+                let waiting = self.tabs.iter_mut().find(|t| t.id == tab && !t.busy).and_then(|t| t.after_turn.take().map(|m| (t.local, m)));
+                if let Some((local, (text, files))) = waiting {
+                    self.send_now(local, text, files);
+                } else if let Some(local) = self.tabs.iter().find(|t| t.id == tab && !t.busy && !t.hold_queue && !t.queued.is_empty()).map(|t| t.local) {
+                    // the task finished: the messages that waited for it go out, together
+                    self.run(Action::QueuedAll(local));
+                }
             }
             Msg::Reply { tag, result } => match (tag, result) {
                 (Tag::State, Ok(v)) => self.on_state(v),
@@ -552,6 +608,25 @@ impl Studio {
                         self.net.post(&format!("/api/session/{id}/send"), json!({"text": text, "files": files}), Tag::Note(String::new()));
                     }
                 }
+                (Tag::Steer { local, text }, r) => match r {
+                    // the task ended just before the message arrived: send it as a new message
+                    Ok(v) if v["stage"] == "idle" => {
+                        if self.tab_mut(local).is_some_and(|t| !t.busy) {
+                            self.send_now(local, text, Vec::new());
+                        } else if let Some(t) = self.tab_mut(local) {
+                            t.after_turn = Some((text, Vec::new()));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        if let Some(t) = self.tab_mut(local) {
+                            t.items.push(Item::Note { kind: NoteKind::Error, text: format!("Update not sent. {e}") });
+                            if t.draft.trim().is_empty() {
+                                t.draft = text;
+                            }
+                        }
+                    }
+                },
                 (Tag::Created { local }, Err(e)) => {
                     if let Some(t) = self.tab_mut(local) {
                         t.busy = false;
@@ -634,6 +709,8 @@ impl Studio {
     }
 
     fn run(&mut self, a: Action) {
+        let force = matches!(a, Action::SendNow(_));
+        let a = if let Action::SendNow(local) = a { Action::Send(local) } else { a };
         match a {
             Action::NewChat => self.new_chat(),
             Action::Say { tab, text } => {
@@ -648,6 +725,7 @@ impl Studio {
             }
             Action::Send(local) => {
                 sfx::play("send", 120);
+                let shift = force || self.ctx.input(|i| i.modifiers.shift);
                 // fix-it hints: what will stop this message from working
                 let local_model = self.tabs.iter().find(|t| t.local == local).is_some_and(|t| t.is_local());
                 let model_state = self.actual["state"].as_str().unwrap_or_default().to_string();
@@ -679,36 +757,69 @@ impl Studio {
                     t.title = text.chars().take(48).collect();
                 }
                 let (id, busy, is_local) = (t.id.clone(), t.busy, t.is_local());
-                if busy && is_local && !id.is_empty() {
-                    t.items.push(Item::User { text: text.clone(), files: Vec::new() });
-                    self.net.post(&format!("/api/session/{id}/steer"), json!({"text": text}), Tag::Quiet);
+                let _ = is_local;
+                if busy && !id.is_empty() {
+                    if shift {
+                        // Ctrl+Enter (or Shift): end the current reply and start with this message
+                        t.items.push(Item::User { text: text.clone(), files: files.clone() });
+                        self.redirect_with(local, text, files);
+                    } else {
+                        // it waits until the task finishes; the notice by the message box lists it
+                        t.next_queued += 1;
+                        let qid = t.next_queued;
+                        t.queued.push(crate::chat::Queued { id: qid, text, files });
+                    }
                     return;
                 }
+                t.hold_queue = false;
                 t.items.push(Item::User { text: text.clone(), files: files.clone() });
-                t.busy = true;
-                t.open_text = false;
-                t.started = Some(Instant::now());
-                t.phase = "Sending".into();
-                if id.is_empty() {
-                    t.pending_send = Some((text, files));
-                    if let Some((session, key)) = t.dormant.clone() {
-                        let o = t.opts.clone();
-                        let title = t.title.clone();
-                        let mut body = json!({"resume": session, "chat_key": key, "title": title, "fresh_chat": false});
-                        for k in ["model", "preset", "effort", "mode", "cwd"] {
-                            if let Some(v) = o.get(k).filter(|v| !v.is_null()) {
-                                body[k] = v.clone();
-                            }
-                        }
-                        t.dormant = None;
-                        self.net.post("/api/session", body, Tag::Created { local });
+                self.send_now(local, text, files);
+            }
+            // turned into Send (with force) above
+            Action::SendNow(_) => {}
+            Action::QueuedNow { tab, id } | Action::QueuedJoin { tab, id } | Action::QueuedRemove { tab, id } => {
+                let join = matches!(a, Action::QueuedJoin { .. });
+                let remove = matches!(a, Action::QueuedRemove { .. });
+                let Some(t) = self.tab_mut(tab) else { return };
+                let Some(at) = t.queued.iter().position(|q| q.id == id) else { return };
+                let q = t.queued.remove(at);
+                if remove {
+                    if t.draft.trim().is_empty() {
+                        t.draft = q.text; // back in the message box, in case you want to change it
                     }
+                    return;
+                }
+                t.items.push(Item::User { text: q.text.clone(), files: q.files.clone() });
+                let (busy, sid) = (t.busy, t.id.clone());
+                if busy && join && q.files.is_empty() && !sid.is_empty() {
+                    self.net.post(&format!("/api/session/{sid}/steer"), json!({"text": q.text}), Tag::Steer { local: tab, text: q.text });
+                } else if busy {
+                    self.redirect_with(tab, q.text, q.files);
                 } else {
-                    self.net.post(&format!("/api/session/{id}/send"), json!({"text": text, "files": files}), Tag::Quiet);
+                    self.send_now(tab, q.text, q.files);
+                }
+            }
+            Action::QueuedAll(tab) => {
+                let Some(t) = self.tab_mut(tab) else { return };
+                if t.queued.is_empty() {
+                    return;
+                }
+                let all = std::mem::take(&mut t.queued);
+                t.hold_queue = false;
+                let text = all.iter().map(|q| q.text.as_str()).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n");
+                let files: Vec<String> = all.into_iter().flat_map(|q| q.files).collect();
+                t.items.push(Item::User { text: text.clone(), files: files.clone() });
+                if t.busy {
+                    self.redirect_with(tab, text, files);
+                } else {
+                    self.send_now(tab, text, files);
                 }
             }
             Action::Stop(local) => {
                 sfx::play("stop", 120);
+                if let Some(t) = self.tab_mut(local) {
+                    t.hold_queue = true; // stopped on purpose: the waiting messages wait for you
+                }
                 if let Some(t) = self.tab_mut(local)
                     && !t.id.is_empty()
                 {
@@ -1507,6 +1618,24 @@ impl Studio {
             {
                 t.asks.push(crate::chat::Ask { request_id: "studio-clarify-shot".into(), tool: "AskUserQuestion".into(), input, suggestions: Vec::new(), answers: Default::default() });
             }
+            // `STUDIO_SHOT_QUEUED=<file>`: a running task with these messages waiting (one per line)
+            if let Some(text) = std::env::var("STUDIO_SHOT_QUEUED").ok().and_then(|f| std::fs::read_to_string(f).ok())
+                && let Some(t) = self.tabs.get_mut(i)
+                && t.queued.is_empty()
+            {
+                t.busy = true;
+                t.started.get_or_insert_with(Instant::now);
+                for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                    t.next_queued += 1;
+                    t.queued.push(crate::chat::Queued { id: t.next_queued, text: line.to_string(), files: Vec::new() });
+                }
+                if std::env::var_os("STUDIO_SHOT_QUEUED_OPEN").is_some() {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("queued-open", t.local)), true));
+                }
+                if std::env::var_os("STUDIO_SHOT_QUEUED_GOTO").is_some() {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("queued-goto", t.local)), 1u64));
+                }
+            }
             // `STUDIO_SHOT_NOTE=<file>`: a long error note (layout checks)
             if let Some(text) = std::env::var("STUDIO_SHOT_NOTE").ok().and_then(|f| std::fs::read_to_string(f).ok())
                 && let Some(t) = self.tabs.get_mut(i)
@@ -1896,6 +2025,16 @@ impl Studio {
             t.side.items.push((true, "Why three columns and not two?".into()));
             t.side.items.push((false, "Three fit the bread, cakes and drinks groups, and they fold to one column on phones.".into()));
             t.side.draft = "Could the menu use photos?".into();
+            // with STUDIO_SHOT_QUEUED: the main chat runs and has messages waiting (list open)
+            if let Some(text) = std::env::var("STUDIO_SHOT_QUEUED").ok().and_then(|f| std::fs::read_to_string(f).ok()) {
+                t.busy = true;
+                t.started = Some(Instant::now());
+                for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                    t.next_queued += 1;
+                    t.queued.push(crate::chat::Queued { id: t.next_queued, text: line.to_string(), files: Vec::new() });
+                }
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new(("queued-open", local)), std::env::var_os("STUDIO_SHOT_QUEUED_OPEN").is_some()));
+            }
             self.tabs.push(t);
             self.current = self.tabs.len() - 1;
             self.page = Page::Chat;
@@ -2025,7 +2164,7 @@ impl Studio {
                 }
                 voice::Heard::Error(e) => end = Some(format!("Speech: {e}")),
                 voice::Heard::Closed => end = Some(String::new()),
-                voice::Heard::Ready => {}
+                voice::Heard::Ready | voice::Heard::Speech => {}
             }
         }
         if let Some(t) = text
@@ -2275,8 +2414,24 @@ fn main() -> eframe::Result {
     let demo = demo_mode();
     if std::env::args().any(|a| a == "--deskdive") {
         let root = studio_core::Paths::discover().map(|p| p.root).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        let port = std::env::var("CODE_STUDIO_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8765);
+        // opened on her own (not from the Studio): connect to the Studio's engine, run her own, or ask
+        let link = bubble::link_mode(&root);
+        let port = if link == "own" { bubble::OWN_PORT } else { std::env::var("CODE_STUDIO_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8765) };
+        // SAFETY: set before any thread reads the environment.
+        unsafe {
+            std::env::set_var("ZAHRA_LINK_MODE", link);
+            std::env::set_var("CODE_STUDIO_PORT", port.to_string());
+            if link == "own" {
+                std::env::set_var("ZAHRA_OWN", "1");
+            } else {
+                std::env::remove_var("ZAHRA_OWN");
+            }
+        }
         return bubble::run(root, port);
+    }
+    // Frees the owner's cursor if a program the Studio started confines it, and logs what else does.
+    if !demo && let Some(p) = studio_core::Paths::discover() {
+        cursorwatch::start(p.root);
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ALSAMI AI Code Studio")

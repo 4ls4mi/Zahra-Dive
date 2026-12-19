@@ -111,7 +111,7 @@ pub const LOCAL_OPTS: [(&str, &str, &str, &str); 13] = [
     ("vram-reserve-mib", "engine", "int", "Graphics memory always left free for Windows and other apps (MB; 256 = most speed, 1024 = safer)"),
     ("ram-reserve-mib", "engine", "int", "RAM always left free for Windows and other apps (MB)"),
     ("ple-io", "engine", "text", "Where the n-gram table is read from: direct = SSD (no RAM), ram = locked in RAM, faster (Q4 ~11 GB; Q8 ~20 GB, too big for 64 GB)"),
-    ("drafter", "engine", "text", "Guesses tokens ahead to speed up replies: dflash2 or mtp (mtp measured faster except Q4 at 512K)"),
+    ("drafter", "engine", "text", "Guesses tokens ahead to speed up replies: dflash2 or mtp (measured 19 Dec 2026: Q4 the same speed, dflash2 reads long prompts ~15% faster; Q8 mtp faster)"),
     ("conversation-cache-mib", "engine", "int", "RAM kept for parked chats so switching back is instant (MB)"),
 ];
 

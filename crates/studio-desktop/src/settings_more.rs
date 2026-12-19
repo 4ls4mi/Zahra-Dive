@@ -28,7 +28,8 @@ pub fn matches(query: &str, words: &str) -> bool {
 }
 
 pub const SHORTCUTS: &[(&str, &str)] = &[
-    ("Enter", "Send (while a local task runs: steer it)"),
+    ("Enter", "Send (while a local task runs: it joins the task without stopping it)"),
+    ("Ctrl+Enter", "Send now: while a task runs, end the current reply and start with this message (also the Send now button)"),
     ("Shift+Enter", "New line"),
     ("Esc", "Stop the task, or leave a page"),
     ("Ctrl+N", "New chat"),
@@ -140,6 +141,24 @@ impl Studio {
                 let mut side = st["parallel_side_questions"].as_bool().unwrap_or(true);
                 if ui.checkbox(&mut side, "Answer side questions while the main task keeps running").changed() {
                     save(&mut self.actions, "parallel_side_questions", side.into());
+                }
+                ui.end_row();
+                ui.label("Test browser");
+                let mut hidden = st["ai_browser_headless"].as_bool().unwrap_or(true);
+                if ui.checkbox(&mut hidden, "Screenshots, clips and tests run hidden (headless, no window)")
+                    .on_hover_text("The AI's own checks never open a browser on your screen. Asking it to show you a page still opens one, centred. Applies to chats started or resumed after the change.")
+                    .changed()
+                {
+                    save(&mut self.actions, "ai_browser_headless", hidden.into());
+                }
+                ui.end_row();
+                ui.label("Concise replies");
+                let mut brief = st["concise_replies"].as_bool().unwrap_or(true);
+                if ui.checkbox(&mut brief, "Local models think in short notes and answer briefly (faster replies)")
+                    .on_hover_text("Fewer words means a shorter wait. Work, tests and checks are never skipped, and the model still writes in full when you ask for detail or the task needs full code. Applies to chats started or resumed after the change.")
+                    .changed()
+                {
+                    save(&mut self.actions, "concise_replies", brief.into());
                 }
                 ui.end_row();
                 ui.label("Working folder");

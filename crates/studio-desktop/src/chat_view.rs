@@ -682,9 +682,75 @@ pub(crate) fn bubble<R>(ui: &mut egui::Ui, fill: Color32, outgoing: bool, add: i
 /// the quote mark, drawn as a detailed icon
 const QUOTE: &str = "\u{E9B1}";
 
+/// Messages written while the task runs, at the end of the chat: each waits until the task finishes,
+/// with Send now (ends the current reply), Add to the task (local chats: joins without stopping) and Remove.
+fn queued_messages(ui: &mut egui::Ui, tab: &Tab, actions: &mut Vec<Action>) {
+    if tab.queued.is_empty() {
+        return;
+    }
+    let amber = Color32::from_rgb(0xFF, 0xC8, 0x6B);
+    let goto_id = egui::Id::new(("queued-goto", tab.local));
+    let goto = ui.ctx().data(|d| d.get_temp::<u64>(goto_id));
+    for q in &tab.queued {
+        ui.add_space(8.0);
+        let lit = goto == Some(q.id);
+        ui.with_layout(Layout::top_down(Align::Max), |ui| {
+            let frame = egui::Frame::new()
+                .fill(fx::blend(theme::raised(), amber, if lit { 0.16 } else { 0.06 }))
+                .stroke(Stroke::new(if lit { 2.0 } else { 1.0 }, amber.gamma_multiply(if lit { 0.9 } else { 0.45 })))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(Margin { left: 14, right: 14, top: 8, bottom: 8 })
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width() * 0.78);
+                    ui.horizontal(|ui| {
+                        ui.label(theme::icon(ic::HISTORY, 11.5).color(amber));
+                        ui.label(RichText::new(if tab.busy { "Waiting until the task finishes" } else { "Waiting to be sent" }).size(11.5).color(amber));
+                    });
+                    crate::rtl::label(ui, &q.text, egui::FontId::proportional(14.5), theme::text());
+                    for f in &q.files {
+                        ui.label(RichText::new(format!("\u{1F4CE} {f}")).size(12.0).color(theme::muted()));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("Send now").size(12.5).color(theme::on_accent())).fill(theme::accent()).corner_radius(CornerRadius::same(9)))
+                            .on_hover_text(if tab.busy { "End the current reply and start with this message" } else { "Send it now" }).clicked()
+                        {
+                            actions.push(Action::QueuedNow { tab: tab.local, id: q.id });
+                        }
+                        if tab.busy && tab.is_local() && q.files.is_empty()
+                            && ui.add(egui::Button::new(RichText::new("Add to the task").size(12.5)).corner_radius(CornerRadius::same(9)))
+                                .on_hover_text("The running task takes it in at its next step, without stopping").clicked()
+                        {
+                            actions.push(Action::QueuedJoin { tab: tab.local, id: q.id });
+                        }
+                        if ui.add(egui::Button::new(RichText::new("Remove").size(12.5).color(theme::muted())).corner_radius(CornerRadius::same(9)))
+                            .on_hover_text("Take it off the list (its text goes back to the message box)").clicked()
+                        {
+                            actions.push(Action::QueuedRemove { tab: tab.local, id: q.id });
+                        }
+                    });
+                });
+            if lit {
+                ui.scroll_to_rect(frame.response.rect, Some(Align::Center));
+                // the highlight fades after a moment
+                let t_id = egui::Id::new(("queued-goto-at", tab.local));
+                let now = ui.input(|i| i.time);
+                let since = ui.ctx().data_mut(|d| *d.get_temp_mut_or_insert_with(t_id, || now));
+                if now - since > 1.6 {
+                    ui.ctx().data_mut(|d| {
+                        d.remove::<u64>(goto_id);
+                        d.remove::<f64>(t_id);
+                    });
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        });
+    }
+}
+
 pub(crate) fn conversation(ui: &mut egui::Ui, tab: &mut Tab, layout: &str, actions: &mut Vec<Action>) {
     crate::md::set_base(ui.ctx(), tab.opts.get("cwd").and_then(Value::as_str));
     conversation_items(ui, tab, layout, actions);
+    queued_messages(ui, tab, actions);
     // while a reply is being written: the same strip, ticking (as the old app's live stats line)
     if tab.busy
         && let Some(t0) = tab.started
@@ -1000,8 +1066,10 @@ fn conversation_items(ui: &mut egui::Ui, tab: &mut Tab, layout: &str, actions: &
             }
             Item::Tool { name, input, result, error, agent, .. } => {
                 let running = result.is_none() && tab.busy && i + 3 >= n;
-                let color = if *error { theme::DANGER } else if running { theme::accent2() } else { theme::accent() };
-                let head = format!("{}  {}{}", if *error { ic::WARN } else if running { ic::SPARK } else { ic::CHECK }, if *agent { "agent · " } else { "" }, name);
+                // held by the Studio to keep the steps in order: a calm note, the tool runs again after
+                let held = result.as_deref().is_some_and(|r| r.starts_with(crate::chat::STUDIO_CHECK));
+                let color = if *error { theme::DANGER } else if held { theme::muted() } else if running { theme::accent2() } else { theme::accent() };
+                let head = format!("{}  {}{}{}", if *error { ic::WARN } else if held { ic::INFO } else if running { ic::SPARK } else { ic::CHECK }, if *agent { "agent · " } else { "" }, name, if held { " \u{00B7} waits for the step before it" } else { "" });
                 let row = egui::Frame::new()
                     .fill(theme::bg2())
                     .stroke(Stroke::new(1.0, color.gamma_multiply(0.25)))

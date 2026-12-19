@@ -4091,7 +4091,7 @@ dependencies = [
 
 [[package]]
 name = "studio-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4105,7 +4105,7 @@ dependencies = [
 
 [[package]]
 name = "studio-desktop"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -4136,7 +4136,7 @@ dependencies = [
 
 [[package]]
 name = "studio-engine"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "axum",

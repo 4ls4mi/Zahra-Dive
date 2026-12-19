@@ -74,6 +74,27 @@ after. Do only what the user asked. DeskDive pauses when the user moves the mous
 the user's Confirm on DeskDive's overlay: tell them when that is needed. Answer in one to three short sentences that \
 read well aloud, in the user's language. Always answer in the language the user speaks to you: Egyptian Arabic when they speak Arabic, English when they speak English. Do not switch languages unless they do.";
 
+/// Reverse search, for Zahra on Claude: what she runs and how she answers.
+const REVSEARCH_BRIEF: &str = " Reverse search: when the user asks what or who something on their screen is, where a picture or \
+video comes from, or to look it up (\"what is this?\", \"search this picture\", \"find out about this video\"), run the \
+revsearch command with Bash: `revsearch` (the window they are looking at), `revsearch --clip 6` (a playing video, frames \
+over 6 seconds), `revsearch -w \"<window>\"`, or `revsearch <file or link>`. It searches Yandex in the background and \
+prints what the picture shows, the pages it is on and links to open Google Lens and Bing. Answer from those results \
+in a few spoken sentences: what it is, the event, place, product or public person it shows, and the main source. \
+Never name a private person from a face match, and say when the results are unsure. Run no other commands.";
+
+/// The Studio's tools folder with revsearch, if this PC has it.
+fn revsearch_dir() -> Option<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(r) = studio_core::Paths::studio_root() {
+        roots.push(r);
+    }
+    if let Some(p) = studio_core::Paths::discover() {
+        roots.push(p.root);
+    }
+    roots.into_iter().map(|r| r.join("tools").join("bin")).find(|d| d.join("revsearch.py").is_file() && d.join("revsearch").is_file())
+}
+
 /// What background work tells the window.
 enum Msg {
     Route { peek: bool, prompt: Option<String>, result: Option<Value> },
@@ -216,6 +237,10 @@ pub struct Bubble {
     menu_size: Vec2,
     pill_size: Vec2,
     card_size: Vec2,
+    /// "studio", "own" or "ask" (the choice card is up)
+    link: String,
+    link_size: Vec2,
+    link_remember: bool,
     tray: Option<crate::orbtray::OrbTray>,
     see_through: bool,
     /// Auto: the brain follows the app in front (Claude, ChatGPT, or Studio's open chat).
@@ -847,7 +872,11 @@ impl Bubble {
         let data = root.join("app-data").join("deskdive");
         let _ = std::fs::create_dir_all(&data);
         let net = crate::net::Net::new(cc.egui_ctx.clone());
-        net.start_engine(Some(root.clone()));
+        let link = std::env::var("ZAHRA_LINK_MODE").unwrap_or_else(|_| "studio".into());
+        // opened on her own with no choice saved: ask first, start nothing until then
+        if link != "ask" {
+            net.start_engine(Some(root.clone()));
+        }
         // opened by the Studio's Zahra button: close when that Studio closes
         if let Some(pid) = std::env::var("ZAHRA_STUDIO_PID").ok().and_then(|p| p.parse::<u32>().ok()) {
             let ctx = cc.egui_ctx.clone();
@@ -884,7 +913,7 @@ impl Bubble {
             rx,
             ctx: cc.egui_ctx.clone(),
             state: State::Idle,
-            caption: "Click the orb to start Zahra, or type a command below.".into(),
+            caption: if link == "ask" { "Choose how Zahra runs: with Code Studio or on her own.".into() } else { "Click the orb to start Zahra, or type a command below.".into() },
             keep_panel: true,
             command: String::new(),
             answer: String::new(),
@@ -964,6 +993,9 @@ impl Bubble {
             menu_size: Vec2::new(312.0, 560.0),
             pill_size: Vec2::new(200.0, 70.0),
             card_size: Vec2::new(452.0, 200.0),
+            link_size: Vec2::new(380.0, 230.0),
+            link_remember: true,
+            link: link.clone(),
             tray: None,
             see_through: false,
             auto: true,
@@ -1073,15 +1105,16 @@ impl Bubble {
                 Err(_) => None,
             };
             match r {
-                Some(v) if v["ok"].as_bool() == Some(true) => {
-                    let _ = Command::new("explorer").arg(v["url"].as_str().unwrap_or("http://127.0.0.1:8082/admin")).spawn();
+                // only a page that answers is opened (never a dead address in your browser)
+                Some(v) if v["ok"].as_bool() == Some(true) && v["url"].as_str().is_some() && client.get(v["url"].as_str().unwrap_or_default()).send().await.is_ok() => {
+                    let _ = Command::new("explorer").arg(v["url"].as_str().unwrap_or_default()).spawn();
                     let _ = tx.send(Msg::Paint(State::Idle, "Add a provider on that page, then pick its model under Brain.".into(), false));
                 }
                 Some(v) => {
-                    let _ = tx.send(Msg::Paint(State::Problem, v["error"].as_str().unwrap_or("The model providers page did not open.").into(), true));
+                    let _ = tx.send(Msg::Paint(State::Problem, v["error"].as_str().unwrap_or("The model providers page is not answering yet. Try again in a moment.").into(), true));
                 }
                 None => {
-                    let _ = tx.send(Msg::Paint(State::Problem, "The model providers page did not open.".into(), true));
+                    let _ = tx.send(Msg::Paint(State::Problem, "The engine did not answer, so the model providers page could not open. Is Code Studio (or her own engine) running?".into(), true));
                 }
             }
             ctx.request_repaint();
@@ -1200,6 +1233,11 @@ impl Bubble {
 
     fn start(&mut self, prompt: Option<String>) {
         self.stopping.store(false, Ordering::SeqCst);
+        if self.link == "ask" {
+            self.on.store(false, Ordering::SeqCst);
+            self.paint(State::Idle, "First choose how Zahra runs: with Code Studio or on her own.", true);
+            return;
+        }
         if deskdive_exe().is_none() {
             self.on.store(false, Ordering::SeqCst);
             self.paint(State::Problem, "DeskDive is not installed. Install it (irm \u{2026}/DeskDive/main/scripts/install.ps1) or set DESKDIVE_EXE.", true);
@@ -1459,7 +1497,14 @@ impl Bubble {
             _ => json!({"type": "stdio", "command": dd, "args": ["mcp"]}),
         };
         let _ = std::fs::write(&mcp, json!({"mcpServers": {"deskdive": server}}).to_string());
-        let allowed = DESKDIVE_TOOLS.iter().map(|t| format!("mcp__deskdive__{t}")).collect::<Vec<_>>().join(",");
+        let mut allowed = DESKDIVE_TOOLS.iter().map(|t| format!("mcp__deskdive__{t}")).collect::<Vec<_>>().join(",");
+        // reverse search ("what is this?", "who/what/where is on my screen?"): one command and nothing else
+        let rev = revsearch_dir();
+        let mut brief = CLAUDE_BRIEF.to_string();
+        if rev.is_some() {
+            allowed.push_str(",Bash(revsearch:*),Bash(revsearch *)");
+            brief.push_str(REVSEARCH_BRIEF);
+        }
         let mut cmd = Command::new(exe);
         cmd.current_dir(&self.data)
             .arg("-p")
@@ -1470,10 +1515,18 @@ impl Bubble {
             .arg(self.route["model"].as_str().unwrap_or("claude-sonnet-5-5"))
             .args(["--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config"])
             .arg(&mcp)
-            .args(["--tools", "", "--allowedTools"])
+            .args(["--tools", if rev.is_some() { "Bash" } else { "" }, "--allowedTools"])
             .arg(allowed)
             .arg("--append-system-prompt")
-            .arg(CLAUDE_BRIEF);
+            .arg(&brief);
+        if let Some(dir) = &rev {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let mut parts = vec![dir.clone()];
+            parts.extend(std::env::split_paths(&path));
+            if let Ok(p) = std::env::join_paths(parts) {
+                cmd.env("PATH", p);
+            }
+        }
         if let Some(s) = &self.claude_session {
             cmd.arg("--resume").arg(s);
         }
@@ -1987,6 +2040,12 @@ impl Bubble {
                     Heard::Ready => {
                         if self.state == State::Listening {
                             self.caption = "Listening\u{2026} say what to do.".into();
+                        }
+                    }
+                    Heard::Speech => {
+                        // at once, before the words are read: she shows she hears you
+                        if !self.caption.starts_with("Heard:") && self.ask.is_none() {
+                            self.caption = "Heard: \u{2026}".into();
                         }
                     }
                     Heard::Partial(t) if !t.is_empty() => {
@@ -3298,6 +3357,21 @@ impl Bubble {
                         self.tray_menu_done = true;
                         self.toggle();
                     }
+                    if std::env::var_os("ZAHRA_STUDIO_PID").is_none() && self.link != "ask" {
+                        let (label, to) = if self.link == "own" { ("Connect to Code Studio instead", "studio") } else { ("Run on her own instead", "own") };
+                        if ui.button(label).on_hover_text(if self.link == "own" { "Now: her own engine. Restart her on Code Studio's engine." } else { "Now: Code Studio's engine. Restart her with her own engine." }).clicked() {
+                            self.menu = false;
+                            self.tray_menu_done = true;
+                            let file = link_file(&self.root);
+                            if file.is_file() {
+                                let _ = std::fs::write(&file, to);
+                            }
+                            // closing runs her own exit (stops her helpers)
+                            if relaunch(to) {
+                                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                    }
                     soft_line(ui);
                     let follow = if self.following.is_empty() { "Auto: follow the app I'm using".to_string() } else { format!("Auto: follow the app I'm using (now {})", self.following) };
                     if switch(ui, &mut self.auto, &follow).changed() {
@@ -3471,6 +3545,82 @@ impl Bubble {
     }
 
     /// The answer as text beside the orb: types out fast, then hides once there was time to read it.
+    /// Opened on her own: run on Code Studio's engine (its models, chats and settings) or on her own engine.
+    fn link_card(&mut self, ui: &mut egui::Ui) -> egui::Rect {
+        let pal = theme::pal();
+        let mut pick: Option<&'static str> = None;
+        let r = egui::Frame::new()
+            .fill(Color32::from_rgb(0x12, 0x10, 0x24))
+            .stroke(Stroke::new(1.0, pal.accent.gamma_multiply(0.45)))
+            .corner_radius(CornerRadius::same(18))
+            .inner_margin(Margin { left: 14, right: 14, top: 12, bottom: 12 })
+            .show(ui, |ui| {
+                ui.set_width(350.0);
+                menu_style(ui, &pal);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 7.0, pal.accent.gamma_multiply(0.25));
+                    ui.painter().circle_filled(r.center(), 4.0, pal.accent);
+                    ui.label(RichText::new("How should Zahra run?").size(15.5).color(Color32::WHITE).family(theme::bold()));
+                });
+                ui.add_space(6.0);
+                let studio_up = std::net::TcpStream::connect_timeout(&"127.0.0.1:8765".parse().expect("addr"), Duration::from_millis(120)).is_ok();
+                let choice = |ui: &mut egui::Ui, title: &str, about: &str| -> bool {
+                    let resp = egui::Frame::new()
+                        .fill(Color32::from_white_alpha(10))
+                        .stroke(Stroke::new(1.0, Color32::from_white_alpha(28)))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(title).size(14.0).color(Color32::WHITE).family(theme::bold()));
+                            ui.label(RichText::new(about).size(11.5).color(theme::muted()));
+                        })
+                        .response
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.hovered() {
+                        ui.painter().rect_stroke(resp.rect, CornerRadius::same(12), Stroke::new(1.4, pal.accent), egui::StrokeKind::Inside);
+                    }
+                    resp.clicked()
+                };
+                let about = if studio_up {
+                    "Code Studio is open: share its engine, local models, chats and settings."
+                } else {
+                    "Uses Code Studio's engine, local models and settings (started now; it stays while either app is open)."
+                };
+                if choice(ui, "Connect to Code Studio", about) {
+                    pick = Some("studio");
+                }
+                ui.add_space(4.0);
+                if choice(ui, "Run on her own", "Her own engine and port: opening or closing Code Studio never affects her.") {
+                    pick = Some("own");
+                }
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.link_remember, RichText::new("Remember my choice (change it later in her menu)").size(11.5).color(theme::muted()));
+            })
+            .response
+            .rect;
+        if let Some(mode) = pick {
+            let file = link_file(&self.root);
+            if self.link_remember {
+                let _ = std::fs::create_dir_all(file.parent().unwrap_or(&self.root));
+                let _ = std::fs::write(&file, mode);
+            }
+            if mode == "studio" {
+                self.link = "studio".into();
+                self._net.start_engine(Some(self.root.clone()));
+                self.paint(State::Idle, "Connected to Code Studio. Click the orb to start Zahra, or type a command below.", false);
+                self.refresh();
+            } else if relaunch("own") {
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                self.paint(State::Problem, "Zahra could not restart on her own engine.", true);
+            }
+        }
+        r
+    }
+
     fn answer_card(&mut self, ui: &mut egui::Ui) -> egui::Rect {
         let age = self.answer_at.elapsed().as_secs_f32();
         let total = self.answer.chars().count();
@@ -3811,6 +3961,12 @@ impl eframe::App for Bubble {
                 self.menu_size = got.size();
                 shapes.push((got, 12.0));
             }
+            if self.link == "ask" {
+                let r = self.beside(orb, self.link_size);
+                let got = ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| self.link_card(ui)).inner;
+                self.link_size = got.size();
+                shapes.push((got, 18.0));
+            }
             if self.show_answer && !self.answer.is_empty() {
                 let r = self.beside(orb, self.card_size);
                 let got = ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| self.answer_card(ui)).inner;
@@ -3893,7 +4049,58 @@ impl eframe::App for Bubble {
     }
 }
 
+/// Zahra's own engine port when she runs on her own (the Studio's stays 8765).
+pub const OWN_PORT: u16 = 8766;
+
+fn link_file(root: &std::path::Path) -> PathBuf {
+    root.join("app-data").join("deskdive").join("link.txt")
+}
+
+/// How Zahra runs: "studio" (on Code Studio's engine), "own" (her own engine) or "ask" (opened on her
+/// own with no saved choice). Opened from the Studio she always uses the Studio's engine.
+pub fn link_mode(root: &std::path::Path) -> &'static str {
+    if std::env::var_os("ZAHRA_STUDIO_PID").is_some() {
+        return "studio";
+    }
+    let pick = |v: &str| match v.trim() {
+        "studio" => Some("studio"),
+        "own" => Some("own"),
+        _ => None,
+    };
+    if let Some(m) = std::env::var("ZAHRA_LINK").ok().as_deref().and_then(pick) {
+        return m;
+    }
+    // no Code Studio on this PC: nothing to connect to
+    if studio_core::Paths::studio_root().is_none() && !root.join("app").join("server.py").is_file() {
+        return "own";
+    }
+    std::fs::read_to_string(link_file(root)).ok().as_deref().and_then(pick).unwrap_or("ask")
+}
+
+/// Open Zahra again in the other mode (this one closes; the new one waits for it to go).
+fn relaunch(mode: &str) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let mut cmd = Command::new(exe);
+    cmd.arg("--deskdive").env("ZAHRA_LINK", mode).env("ZAHRA_RELAUNCH_WAIT", std::process::id().to_string());
+    cmd.env_remove("ZAHRA_OWN").env_remove("ZAHRA_STUDIO_PID");
+    if mode != "own" {
+        cmd.env_remove("CODE_STUDIO_PORT");
+    }
+    cmd.spawn().is_ok()
+}
+
 pub fn run(root: PathBuf, port: u16) -> eframe::Result {
+    // switching how she runs: the old Zahra is closing, wait for it so this one can take its place
+    if let Some(pid) = std::env::var("ZAHRA_RELAUNCH_WAIT").ok().and_then(|p| p.parse::<u32>().ok()) {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        // SAFETY: a handle we own, waited on and closed.
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                WaitForSingleObject(h, 10_000);
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+            }
+        }
+    }
     // One orb at a time: a second launch brings the first one forward and quits.
     unsafe {
         use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};

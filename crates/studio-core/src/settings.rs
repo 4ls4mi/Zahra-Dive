@@ -26,8 +26,8 @@ pub fn home() -> String {
 
 pub fn defaults() -> Map<String, Value> {
     let v = json!({
-        "picker_defaults": {}, "parallel_side_questions": false, "message_layout": "violet",
-        "model": "local:qwen4-nvfp4", "preset": "long", "effort": "high", "mode": "default",
+        "picker_defaults": {}, "parallel_side_questions": false, "concise_replies": true, "ai_browser_headless": true, "message_layout": "violet",
+        "model": "local:qwen4-nvfp4", "preset": "max512", "effort": "high", "mode": "default",
         "cwd": home(), "whisper_python": "", "whisper_model": "", "theme": "cream",
         "sounds": true, "notify": true, "dictation_model": "", "dictation_langs": "ar,en", "zahra_pointer": true,
         "studio_speed_style": "silk", "studio_composer_style": "comet", "studio_sidebar_style": "comet",

@@ -52,6 +52,8 @@ pub fn level_fraction(peak: u32) -> f32 {
 #[derive(Debug, Clone)]
 pub enum Heard {
     Ready,
+    /// a voice started (before any words are read)
+    Speech,
     Partial(String),
     Final(String),
     Error(String),
@@ -244,6 +246,7 @@ impl Ear {
                 let text = v["text"].as_str().unwrap_or_default().trim().to_string();
                 let ev = match v["type"].as_str() {
                     Some("ready") => Heard::Ready,
+                    Some("speech") => Heard::Speech,
                     Some("partial") => Heard::Partial(text),
                     Some("final") => Heard::Final(text),
                     Some("error") => Heard::Error(text),
@@ -329,6 +332,7 @@ impl Ear {
                         continue;
                     }
                     Some("ready") => Heard::Ready,
+                    Some("speech") => Heard::Speech,
                     Some("partial") => Heard::Partial(text),
                     Some("final") => Heard::Final(text),
                     Some("error") => Heard::Error(text),

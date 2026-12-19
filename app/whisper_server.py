@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from whisper_live import RATE, load  # noqa: E402  (CUDA library setup and GPU/CPU choice, shared)
+from whisper_live import RATE, free_gpu_mb, load, local_model_in_use, send  # noqa: E402  (CUDA setup, GPU/CPU choice)
 
 import numpy as np  # noqa: E402
 
@@ -29,6 +29,38 @@ MAX_BYTES = 60 * 1024 * 1024
 model, device = load(sys.argv[1])  # "graphics card" when it has room, else "processor"
 gpu = device == "graphics card"
 lock = threading.Lock()  # one transcription at a time on the shared model
+
+
+def follow_the_card() -> None:
+    """The graphics card while the local chat model is not running (fast hearing), the processor while it is (so it
+    keeps its writing speed): checked every 10 s, the model is moved between them without stopping the server."""
+    global model, device, gpu
+    import gc
+    import time
+    from faster_whisper import WhisperModel
+    while True:
+        time.sleep(10)
+        try:
+            busy = local_model_in_use()
+            if gpu and busy:
+                new = WhisperModel(sys.argv[1], device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 8)
+                name = "processor"
+            elif not gpu and not busy and free_gpu_mb() > 2200:
+                new = WhisperModel(sys.argv[1], device="cuda", compute_type="float16")
+                new.transcribe(np.zeros(RATE, np.float32), language="en", beam_size=1)   # warm up
+                name = "graphics card"
+            else:
+                continue
+            with lock:
+                old, model, device, gpu = model, new, name, name == "graphics card"
+            del old
+            gc.collect()
+            send("log", f"speech now on the {name}")
+        except Exception as e:  # noqa: BLE001 - keep what works
+            send("log", f"speech stays on the {device}: {e}")
+
+
+threading.Thread(target=follow_the_card, daemon=True).start()
 
 
 def pcm_from_wav(data: bytes) -> np.ndarray:

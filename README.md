@@ -37,7 +37,7 @@ Everything she shows follows your language too, including the label under the bu
 
 <p align="center"><img src="docs/media/pill-en-ar.png" alt="The label under the bubble in English (Clicking Save) and in Arabic" width="720"></p>
 
-Speech recognition is Whisper large-v3-turbo running **on your own PC**, on your graphics card if you have one. Your voice is not uploaded.
+Speech recognition is Whisper large-v3-turbo running **on your own PC**, on your graphics card if you have one. Your voice is not uploaded. She shows "Heard: …" the moment you start talking. Speech stays on the graphics card (many times faster) unless a local chat model is actually running there; then it moves to the processor so the model keeps its speed, and back again when the model stops.
 
 The bubble shows what she is doing at a glance: it ripples while she listens, and its label says each step while she works, in your language.
 
@@ -122,6 +122,10 @@ When a new version is out, a card appears beside the bubble once she is idle. Ch
 
 - Arabic is joined and laid out right to left properly, never as broken separate letters, also while you type a command to her.
 - Opened from ALSAMI AI Code Studio's Zahra switch, she closes when that Studio closes.
+- Opened on her own while the Studio is on your PC, she asks once whether to **connect to Code Studio** or **run on her own** (with "Remember my choice"); switch later from her menu.
+- **Add a model provider…** only opens the page once the providers server answers, and says what to do when it does not.
+- With ALSAMI AI Code Studio on the PC and Claude as her brain, she can **reverse-search** what you are looking at ("what is this?", "find out about this video"): she captures the window or a few frames of a playing video, searches Yandex images in a hidden browser, and tells you what it shows and where it comes from, with Google Lens and Bing links to check yourself. The pictures go to Yandex only when you ask, and she never names a private person from a face.
+- Her pointer and the "Zahra" label on it share her bubble's design and animations.
 - Say "stop", press Esc, or click the stop button on her label, and she stops at once.
 - **New conversation** in her menu makes her forget earlier requests, whichever brain she uses.
 
@@ -229,7 +233,7 @@ Open the menu and pick **Hears**. Choose only the languages you speak: with fewe
 ## Privacy
 
 - **Your voice** is turned into text on your PC by Whisper. No audio leaves your PC.
-- **Screenshots** of the window she works on go only to the brain you picked: Claude, the provider you connected, or a model on your own PC.
+- **Screenshots** of the window she works on go only to the brain you picked: Claude, the provider you connected, or a model on your own PC. A reverse search you ask for also uploads its pictures to Yandex image search.
 - **API keys** stay in FCC's settings on your PC (`%USERPROFILE%\.fcc`). Zahra never reads or sends them.
 - **No accounts, no telemetry.** Besides the brain you picked, Zahra only connects to GitHub, to check for a new version. Setup downloads its parts once (Python packages, the speech model, FCC).
 
@@ -263,7 +267,7 @@ cargo build --release --workspace
 Installer:
 
 ```powershell
-iscc /DVersion=0.1.6 installer\zahra.iss
+iscc /DVersion=0.1.7 installer\zahra.iss
 ```
 
 The program is shared with ALSAMI AI Code Studio (`AlsamiStudio.exe`); `--deskdive` opens Zahra. The workspace has three crates:

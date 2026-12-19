@@ -44,7 +44,7 @@ impl Studio {
                     gap(ui);
                     any = true;
                 }
-                if show("ai behaviour behavior permissions browser chrome web side questions working folder") {
+                if show("ai behaviour behavior permissions browser chrome web side questions working folder concise replies brief short thinking answers headless hidden test browser screenshots clips") {
                     self.settings_behaviour(ui);
                     gap(ui);
                     any = true;
