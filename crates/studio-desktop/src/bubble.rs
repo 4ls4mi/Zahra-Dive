@@ -163,6 +163,8 @@ pub struct Bubble {
     interrupted: Option<Instant>,
     /// Careful: Claude thinks more before each step (slower). Off = fast, low effort.
     careful: bool,
+    /// How much she thinks before each step: 0 off, 1 low, 2 medium, 3 high (every brain)
+    think: u8,
     /// Saying "Zahra" starts the orb hands-free (the microphone stays on, words stay on this PC)
     wake: bool,
     /// Only act on words that call Zahra by name (or follow up within a few seconds)
@@ -313,11 +315,16 @@ fn toml_str(s: &str) -> String {
 }
 
 /// The TOML `deskdive run` uses: the model through FCC's Claude-style endpoint, and local Whisper.
-fn config(model: &str, endpoint: &str, whisper: bool) -> String {
+fn config(model: &str, endpoint: &str, whisper: bool, think: u8) -> String {
     let mut s = String::from("# Written by Code Studio for the DeskDive bubble. Regenerated on every start.\n[routing]\n");
     s += &format!("speech = \"{}\"\n", if whisper { "whisper" } else { "disabled" });
     s += "brain = \"qwen\"\nmotor = \"direct\"\nverify = \"os\"\n\n[profiles.qwen]\nadapter = \"anthropic\"\n";
     s += &format!("model = {}\nendpoint = {}\napi_key_env = \"STUDIO_FCC_KEY\"\n", toml_str(model), toml_str(endpoint));
+    // thinking before each step (Zahra's Thinking choice)
+    s += &format!("thinking = {}\n", think > 0);
+    if think > 0 {
+        s += &format!("reasoning_effort = \"{}\"\n", ["low", "low", "medium", "high"][think.min(3) as usize]);
+    }
     if whisper {
         s += "\n[profiles.whisper]\nadapter = \"openai-transcribe\"\nmodel = \"large-v3-turbo\"\nendpoint = \"http://127.0.0.1:8178/v1\"\n";
     }
@@ -943,6 +950,7 @@ impl Bubble {
             orb_hover: false,
             interrupted: None,
             careful: false,
+            think: 1,
             wake: true,
             named_only: false,
             ask_by: "screen".into(),
@@ -1047,6 +1055,8 @@ impl Bubble {
         // which Windows voice reads her answers: the modern Microsoft voices unless "basic" was picked
         crate::voice::MODERN.store(v["talk_voice"].as_str() != Some("basic"), Ordering::SeqCst);
         self.careful = v["careful"].as_bool() == Some(true);
+        self.think = v["thinking"].as_u64().map(|n| n.min(3) as u8).unwrap_or(if self.careful { 3 } else { 1 });
+        self.careful = self.think >= 2;
         self.wake = v["wake"].as_bool() != Some(false);
         self.named_only = v["named_only"].as_bool() == Some(true);
         self.ask_by = match v["ask_by"].as_str() { Some(x @ ("voice" | "both")) => x.to_string(), _ => "screen".into() };
@@ -1057,7 +1067,7 @@ impl Bubble {
     fn save_place(&self) {
         let o = self.orb_offset();
         let (left, top) = self.pos.map(|p| ((p.x + o.x) as f64, (p.y + o.y) as f64)).unwrap_or((-1.0, -1.0));
-        let mut v = json!({"brain": self.brain, "picks": self.picks, "voice": self.voice_input, "speak_aloud": self.speak, "auto": self.auto, "careful": self.careful, "wake": self.wake, "named_only": self.named_only, "ask_by": self.ask_by, "languages": crate::voice::languages(), "talk_voice": if crate::voice::MODERN.load(Ordering::SeqCst) { "microsoft" } else { "basic" }});
+        let mut v = json!({"brain": self.brain, "picks": self.picks, "voice": self.voice_input, "speak_aloud": self.speak, "auto": self.auto, "careful": self.careful, "thinking": self.think, "wake": self.wake, "named_only": self.named_only, "ask_by": self.ask_by, "languages": crate::voice::languages(), "talk_voice": if crate::voice::MODERN.load(Ordering::SeqCst) { "microsoft" } else { "basic" }});
         if left >= -10000.0 && top >= -10000.0 && self.pos.is_some() {
             v["left"] = left.into();
             v["top"] = top.into();
@@ -1078,7 +1088,7 @@ impl Bubble {
 
     fn route_request(&self, peek: bool, prompt: Option<String>) {
         let (tx, ctx, url) = (self.tx.clone(), self.ctx.clone(), format!("{}/api/deskdive/route", self.base));
-        let body = json!({"brain": self.brain, "model": self.pick(), "peek": peek});
+        let body = json!({"brain": self.brain, "model": self.pick(), "peek": peek, "preset": self.picks.get("local_preset").and_then(Value::as_str).unwrap_or_default()});
         background(async move {
             let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(if peek { 15 } else { 600 })).build().expect("client");
             let result = match client.post(url).json(&body).send().await {
@@ -1122,7 +1132,8 @@ impl Bubble {
     }
 
     fn usable(&self) -> Vec<&'static str> {
-        let mut l = if self.route["standalone"].as_bool() == Some(true) { vec!["claude"] } else { vec!["local", "claude"] };
+        let alone = self.route["standalone"].as_bool() == Some(true);
+        let mut l = if !alone || self.route["local_models"].as_array().is_some_and(|a| !a.is_empty()) { vec!["local", "claude"] } else { vec!["claude"] };
         if self.route["chatgpt_models"].as_array().is_some_and(|a| !a.is_empty()) {
             l.push("chatgpt");
         }
@@ -1291,12 +1302,33 @@ impl Bubble {
         // listening while DeskDive works.
         let want_voice = false;
         let voiced = self.voice_input;
+        let think = self.think;
         background(async move {
             let paint = |s: State, t: &str, keep: bool| {
                 let _ = tx.send(Msg::Paint(s, t.to_string(), keep));
                 ctx.request_repaint();
             };
-            if r["local"].as_bool() == Some(true) {
+            if r["own_model"].as_bool() == Some(true) {
+                // On her own: her engine starts this PC's local model (no Studio app needed) and answers when it is ready
+                paint(State::Starting, "Starting your local model\u{2026} (first load can take a minute)", false);
+                let id = r["id"].as_str().unwrap_or_default();
+                let body = json!({"model": if id.starts_with("local:") { id } else { "" }, "any_local": !id.starts_with("local:"), "preset": r["preset"], "wait": true});
+                let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(960)).build().expect("client");
+                let res = client.post(format!("{}/api/model/load", std::env::var("STUDIO_BASE").unwrap_or_default())).json(&body).send().await;
+                let v = match res {
+                    Ok(r) => r.json::<Value>().await.unwrap_or_default(),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                };
+                if !on.load(Ordering::SeqCst) {
+                    paint(State::Idle, "Stopped.", false);
+                    return;
+                }
+                if v["ok"].as_bool() != Some(true) {
+                    on.store(false, Ordering::SeqCst);
+                    paint(State::Problem, &format!("Your local model did not start: {}", short(v["error"].as_str().unwrap_or("no answer from her engine"), 160)), true);
+                    return;
+                }
+            } else if r["local"].as_bool() == Some(true) {
                 let port = r["port"].as_u64().unwrap_or(8080);
                 if !qwen_loaded(port).await {
                     // On her own she has no local models: the Studio owns them, so a running Studio loads it.
@@ -1355,7 +1387,7 @@ impl Bubble {
                 }
             }
             let toml = data.join("deskdive.toml");
-            let _ = std::fs::write(&toml, config(r["model"].as_str().unwrap_or_default(), r["endpoint"].as_str().unwrap_or_default(), listen));
+            let _ = std::fs::write(&toml, config(r["model"].as_str().unwrap_or_default(), r["endpoint"].as_str().unwrap_or_default(), listen, think));
             let mut cmd = Command::new(&exe);
             // --headless: no DeskDive control bar on the desktop; the orb is the only control.
             cmd.current_dir(&data).arg("run").arg("--config").arg(&toml).arg("--headless");
@@ -1521,7 +1553,7 @@ impl Bubble {
             .arg("-p")
             .args(["--input-format", "stream-json"])
             // Fast (default): little thinking before each step. Careful: more.
-            .args(["--effort", if self.careful { "high" } else { "low" }])
+            .args(["--effort", match self.think { 0 | 1 => "low", 2 => "medium", _ => "high" }])
             .arg("--model")
             .arg(self.route["model"].as_str().unwrap_or("claude-sonnet-5-5"))
             .args(["--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config"])
@@ -2434,6 +2466,7 @@ impl Bubble {
             "mic" => self.set_mic(!self.voice_input),
             "careful:0" | "careful:1" => {
                 self.careful = id.ends_with('1');
+                self.think = if self.careful { 3 } else { 1 };
                 self.save_place();
             }
             "wake" => {
@@ -3420,6 +3453,7 @@ impl Bubble {
                         let no_fcc = alone && self.route["fcc"].as_bool() == Some(false);
                         let mut rows: Vec<(&str, &str, &str, &str)> = if alone {
                             vec![
+                                ("local", "Local models (this PC)", "local_models", "No local model on this PC"),
                                 ("claude", "Claude (your sign-in)", "claude_models", "Claude Code is not set up"),
                                 ("cloud", "Your models (through FCC)", "cloud_models", if no_fcc { "Not installed: run the installer, tick Model providers" } else { "None connected yet" }),
                             ]
@@ -3462,6 +3496,27 @@ impl Bubble {
                             self.refresh();
                         }
                     }
+                    // the local model's memory and speed (its presets: context size, reply length, speed)
+                    if self.brain == "local" {
+                        let cur = self.route["id"].as_str().unwrap_or_default().to_string();
+                        let presets = self.route["local_models"].as_array().and_then(|a| a.iter().find(|m| m["id"].as_str() == Some(cur.as_str()))).and_then(|m| m["presets"].as_array().cloned()).unwrap_or_default();
+                        if !presets.is_empty() {
+                            let now = self.route["preset"].as_str().unwrap_or_default().to_string();
+                            let name = presets.iter().find(|p| p["id"].as_str() == Some(now.as_str())).and_then(|p| p["label"].as_str()).unwrap_or(&now).to_string();
+                            if drop_row(ui, "memory", "Memory & speed", &name) {
+                                for p in &presets {
+                                    let id = p["id"].as_str().unwrap_or_default().to_string();
+                                    let r = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| ui.add(egui::Button::selectable(id == now, format!("   {}", p["label"].as_str().unwrap_or(&id))).min_size(Vec2::new(0.0, 26.0)))).inner;
+                                    let r = if let Some(d) = p["detail"].as_str().filter(|d| !d.is_empty()) { r.on_hover_text(d) } else { r };
+                                    if r.clicked() {
+                                        self.picks.insert("local_preset".into(), id.into());
+                                        self.set_brain("local", None);
+                                        close_drops(ui);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     soft_line(ui);
                     let mut mic = self.voice_input;
                     if switch(ui, &mut mic, "Listen with the microphone").changed() {
@@ -3481,8 +3536,14 @@ impl Bubble {
                             self.voice.say(if self.arabic { "ده صوتي دلوقتي." } else { "This is how I sound now." });
                         }
                     }
-                    if let Some(v) = choice(ui, "speed", "Speed", self.careful, &[(false, "Fast", "Little thinking before each step: quickest"), (true, "Careful", "Thinks more before each step: slower, fewer mistakes on hard tasks")]) {
-                        self.careful = v;
+                    if let Some(v) = choice(ui, "thinking", "Thinking", self.think, &[
+                        (0, "Off", "Acts right away: quickest"),
+                        (1, "Low", "A little thinking before each step: fast"),
+                        (2, "Medium", "More thinking: steadier on longer tasks"),
+                        (3, "High", "Thinks most before each step: slowest, fewest mistakes"),
+                    ]) {
+                        self.think = v;
+                        self.careful = v >= 2;
                         self.save_place();
                     }
                     if switch(ui, &mut self.wake, "Wake on \u{201C}Zahra, come to me\u{201D}").changed() {

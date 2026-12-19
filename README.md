@@ -213,7 +213,7 @@ Both ask before risky steps such as sending messages or deleting files.
 2. Keep it running, then follow [Connect a model provider](#connect-a-model-provider) and choose **Ollama** or **LM Studio**.
 3. Everything, from your voice to the model, now stays on your PC. Bigger models are slower but make fewer mistakes; set **Speed** to **Careful** for hard tasks.
 
-Using ALSAMI AI Code Studio's local model (llama.cpp or Basalt)? Pick it under **Your models (through FCC)**. Zahra loads it through the Studio before her first request: connected to the Studio she loads it herself, and on her own she asks an open Studio to load it (or tells you to open it).
+Have ALSAMI AI Code Studio's local models on this PC (Basalt or llama.cpp)? Pick one under **Brain → Local models (this PC)**, even when she runs on her own: she starts it herself from the Studio's model files, no Studio window needed, and waits until it is ready. **Memory & speed** picks its preset (context size and speed, for example Max speed 128K).
 
 ### Change the languages she hears
 
@@ -224,7 +224,7 @@ Open the menu and pick **Hears**. Choose only the languages you speak: with fewe
 - **Brain**: Claude models, and every model you connect in **Add a model provider…**.
 - **Answer with**: text on the desktop, her voice, or both.
 - **Talking voice**: **Microsoft voices** (clearer and more natural, with Egyptian Arabic "Hoda" and Arabic "Naayf") or **Windows basic** (the classic voices, English only on many PCs). Both are built into Windows; nothing is downloaded.
-- **Speed**: fast or careful.
+- **Thinking**: off, low, medium or high: how much she thinks before each step, for every brain (local, connected models and Claude).
 - **Microphone**: the Windows default or a microphone you pick.
 - **Hears**: the languages she listens for. Fewer languages are quicker and get mixed up less.
 - **Reacts to**: any speech, or only when you say her name.
@@ -269,7 +269,7 @@ cargo build --release --workspace
 Installer:
 
 ```powershell
-iscc /DVersion=0.1.9 installer\zahra.iss
+iscc /DVersion=0.1.10 installer\zahra.iss
 ```
 
 The program is shared with ALSAMI AI Code Studio (`AlsamiStudio.exe`); `--deskdive` opens Zahra. The workspace has three crates:

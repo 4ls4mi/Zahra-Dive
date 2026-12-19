@@ -357,13 +357,22 @@ async fn post(app: &Arc<App>, path: &str, uri: &Uri, headers: &HeaderMap, raw: B
                 m = settings::str_of(&st, "model").to_string();
             }
             if body.get("any_local").is_some_and(|v| v == true) && !m.starts_with("local:") {
-                let active = catalog::load(&app.paths).map(|c| catalog::active(&c).0).unwrap_or_default();
+                let active = catalog::load(&model::model_paths(app)).map(|c| catalog::active(&c).0).unwrap_or_default();
                 m = format!("local:{}", if active.is_empty() { "qwen4-nvfp4" } else { &active });
             }
             let Some(profile) = m.strip_prefix("local:").map(str::to_string) else { return Ok(Some(ok(json!({"ok": true})))) };
             app.model.focus.store(true, Ordering::SeqCst);
             let preset = s(&body, "preset").to_string();
             let a = app.clone();
+            // Zahra waits for the answer: ready, or the reason it did not start
+            if body.get("wait").is_some_and(|v| v == true) {
+                let a2 = a.clone();
+                let allowed = move || model::local_enabled(&a2);
+                return Ok(Some(ok(match model::ensure_local(&a, &profile, &preset, &allowed).await {
+                    Ok(()) => json!({"ok": true}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                })));
+            }
             tokio::spawn(async move {
                 let a2 = a.clone();
                 let allowed = move || model::local_enabled(&a2);
@@ -679,10 +688,23 @@ async fn zahra_route(app: &Arc<App>, body: &Value) -> Value {
         .collect();
     let want = body.get("brain").and_then(Value::as_str).filter(|b| ["local", "cloud", "chatgpt", "claude"].contains(b)).unwrap_or("claude");
     let has_fcc = fcc_exe(app).is_some();
+    // the local models on this PC (her own, or Code Studio's) with their speed and memory presets
+    let cat = catalog::load(&model::model_paths(app)).unwrap_or(Value::Null);
+    let (active, active_preset) = catalog::active(&cat);
+    let locals: Vec<Value> = catalog::profiles(&cat)
+        .iter()
+        .map(|(id, p)| {
+            let presets: Vec<Value> = p.get("presets").and_then(Value::as_object).map(|o| {
+                o.iter().map(|(k, v)| json!({"id": k, "label": v.get("label").and_then(Value::as_str).unwrap_or(k), "detail": v.get("detail").and_then(Value::as_str).unwrap_or("")})).collect()
+            }).unwrap_or_default();
+            json!({"id": format!("local:{id}"), "label": p.get("label").and_then(Value::as_str).unwrap_or(id), "alias": p.get("alias").and_then(Value::as_str).unwrap_or("qwen4-local"),
+                   "port": catalog::port_of(p), "presets": presets, "active_preset": if *id == active { active_preset.clone() } else { String::new() }})
+        })
+        .collect();
     // the model list needs FCC running: start it when she is set to use it (or it already runs)
     let clouds = if has_fcc && (want != "claude" || fcc_admin("/status", 1).await.is_some()) && ensure_fcc(app).await { fcc_models().await } else { Vec::new() };
     let base = json!({"endpoint": format!("{}/v1", fcc()), "key": "studio-fcc", "cloud_models": clouds, "chatgpt_models": [],
-                      "claude_models": claudes, "runner": "deskdive", "standalone": true, "fcc": has_fcc});
+                      "claude_models": claudes, "local_models": locals, "runner": "deskdive", "standalone": true, "fcc": has_fcc});
     let with = |extra: Value| {
         let mut b = base.clone();
         if let (Some(o), Some(e)) = (b.as_object_mut(), extra.as_object()) {
@@ -690,6 +712,21 @@ async fn zahra_route(app: &Arc<App>, body: &Value) -> Value {
         }
         b
     };
+    if want == "local" {
+        if locals.is_empty() {
+            return with(json!({"ok": false, "brain": "local", "error": "No local model on this PC. Set one up in Code Studio, or pick another brain."}));
+        }
+        if !has_fcc || !ensure_fcc(app).await {
+            return with(json!({"ok": false, "brain": "local", "error": "The model server (FCC) is not installed or did not start. Run the Zahra installer and tick \u{201C}Model providers (FCC)\u{201D}."}));
+        }
+        let asked = body.get("model").and_then(Value::as_str).unwrap_or_default();
+        let pick = locals.iter().find(|m| m["id"] == asked).or_else(|| locals.iter().find(|m| m["id"] == format!("local:{active}"))).unwrap_or(&locals[0]).clone();
+        let presets: Vec<String> = pick["presets"].as_array().map(|a| a.iter().filter_map(|p| p["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let want_preset = body.get("preset").and_then(Value::as_str).unwrap_or_default();
+        let preset = if presets.iter().any(|p| p == want_preset) { want_preset.to_string() } else if !pick["active_preset"].as_str().unwrap_or_default().is_empty() { pick["active_preset"].as_str().unwrap_or_default().to_string() } else { presets.first().cloned().unwrap_or_default() };
+        return with(json!({"ok": true, "brain": "local", "local": true, "own_model": true, "id": pick["id"], "preset": preset,
+                           "model": format!("llamacpp/{}", pick["alias"].as_str().unwrap_or("qwen4-local")), "port": pick["port"], "label": format!("Local \u{b7} {}", pick["label"].as_str().unwrap_or_default())}));
+    }
     if want != "claude" {
         if !has_fcc {
             return with(json!({"ok": false, "brain": want,
@@ -706,7 +743,7 @@ async fn zahra_route(app: &Arc<App>, body: &Value) -> Value {
         let model = id.trim_start_matches("fcc:").to_string();
         // the Studio's local model through FCC's llama.cpp provider: it has to be loaded before she asks it anything
         let local = model.starts_with("llamacpp/") || model.starts_with("llamacpp~");
-        return with(json!({"ok": true, "brain": "cloud", "local": local, "port": 8080, "studio_model": local, "id": id, "model": model, "label": label}));
+        return with(json!({"ok": true, "brain": "cloud", "local": local, "port": 8080, "own_model": local && !locals.is_empty(), "studio_model": local, "id": id, "model": model, "label": label}));
     }
     let exe = launch::claude_exe();
     if !exe.is_file() {

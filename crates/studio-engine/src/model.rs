@@ -7,7 +7,23 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use studio_core::catalog;
+use studio_core::{Paths, catalog};
+
+/// Where the local models live. Zahra's own folder has none, so on a PC with Code Studio she uses the
+/// Studio's models (models.json, Start-Model.ps1, Basalt) directly: no Studio app has to be open.
+pub fn model_paths(app: &App) -> Paths {
+    let has = |p: &Paths| catalog::load(p).is_ok_and(|m| !catalog::profiles(&m).is_empty());
+    if has(&app.paths) {
+        return app.paths.clone();
+    }
+    if let Some(root) = Paths::studio_root() {
+        let p = Paths::new(root);
+        if has(&p) && p.root.join("Start-Model.ps1").is_file() {
+            return p;
+        }
+    }
+    app.paths.clone()
+}
 
 #[derive(Default)]
 pub struct Runner {
@@ -174,7 +190,8 @@ pub async fn ensure_local(app: &Arc<App>, profile: &str, preset: &str, allowed: 
     if app.model.gpu.lock().lent {
         return Err("The graphics card is being used by the media engine.".into());
     }
-    let mut m = catalog::load(&app.paths).map_err(|e| format!("Could not read models.json. {e}"))?;
+    let mp = model_paths(app);
+    let mut m = catalog::load(&mp).map_err(|e| format!("Could not read models.json. {e}"))?;
     let profs = catalog::profiles(&m);
     let Some(p) = profs.get(profile) else { return Err(format!("unknown model profile {profile}")) };
     let presets = p.get("presets").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -199,11 +216,11 @@ pub async fn ensure_local(app: &Arc<App>, profile: &str, preset: &str, allowed: 
     if changed {
         m["active"] = profile.into();
         m["active_preset"] = preset.clone().into();
-        catalog::save(&app.paths, &m).map_err(|e| e.to_string())?;
+        catalog::save(&mp, &m).map_err(|e| e.to_string())?;
     }
-    if let Some(py) = app.paths.python() {
+    if let Some(py) = mp.python() {
         let mut cmd = tokio::process::Command::new(py);
-        cmd.arg("-I").arg(app.paths.root.join("fcc_guard.py")).current_dir(&app.paths.root)
+        cmd.arg("-I").arg(mp.root.join("fcc_guard.py")).current_dir(&mp.root)
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         winproc::no_window(&mut cmd);
         let _ = cmd.status().await;
@@ -220,12 +237,12 @@ pub async fn ensure_local(app: &Arc<App>, profile: &str, preset: &str, allowed: 
     if !allowed() {
         return Err("Local model request cancelled.".into());
     }
-    let settings = studio_core::settings::load(&app.paths);
+    let settings = studio_core::settings::load(&mp);
     let mut cmd = tokio::process::Command::new("powershell");
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(app.paths.root.join("Start-Model.ps1"))
+        .arg(mp.root.join("Start-Model.ps1"))
         .args(["-Profile", profile, "-Preset", &preset])
-        .current_dir(&app.paths.root)
+        .current_dir(&mp.root)
         .env_remove("STUDIO_QWEN_EFFORT")
         .env_remove("STUDIO_SIDE_SLOTS");
     let qwen4 = backend == "basalt" && (profile == "qwen4-nvfp4" || profile == "qwen4-mxfp8-abliterated");
@@ -239,7 +256,7 @@ pub async fn ensure_local(app: &Arc<App>, profile: &str, preset: &str, allowed: 
             cmd.env("STUDIO_CONVERSATION_CACHE_MIB", mib.to_string());
         }
     }
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(app.paths.model_log()).map_err(|e| e.to_string())?;
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(mp.model_log()).map_err(|e| e.to_string())?;
     let log2 = log.try_clone().map_err(|e| e.to_string())?;
     cmd.stdout(log).stderr(log2).stdin(std::process::Stdio::null());
     winproc::no_window(&mut cmd);
@@ -280,7 +297,7 @@ pub async fn actual(app: &App) -> Value {
     }
     let lent = app.model.gpu.lock().lent;
     let mut out = json!({"id": "", "label": "", "state": if lent { "paused" } else { "stopped" }, "tps": 0.0});
-    let m = catalog::load(&app.paths).unwrap_or(Value::Null);
+    let m = catalog::load(&model_paths(app)).unwrap_or(Value::Null);
     let owned = app.model.runner.lock().as_ref().filter(|r| winproc::alive(r.pid)).map(|r| r.profile.clone());
     // A server this engine did not start but that serves the active profile (for example after
     // switching from the classic engine) is reported too, so the picker shows the truth.
@@ -310,7 +327,7 @@ pub async fn actual(app: &App) -> Value {
 
 fn last_tps(app: &App) -> f64 {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(app.paths.model_log()) else { return 0.0 };
+    let Ok(mut f) = std::fs::File::open(model_paths(app).model_log()) else { return 0.0 };
     let len = f.seek(SeekFrom::End(0)).unwrap_or(0);
     let _ = f.seek(SeekFrom::Start(len.saturating_sub(20_000)));
     let mut buf = Vec::new();
@@ -320,7 +337,7 @@ fn last_tps(app: &App) -> f64 {
 
 /// Follow the model log and send live numbers to every local chat that is working.
 pub async fn tail_log(app: Arc<App>) {
-    let file = app.paths.model_log();
+    let file = model_paths(&app).model_log();
     let size = |f: &std::path::Path| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
     let mut pos = size(&file);
     let mut was_running = false;
@@ -394,7 +411,7 @@ pub async fn gpu_return(app: &Arc<App>) -> Value {
         r
     };
     if restore && local_enabled(app) {
-        let (profile, preset) = catalog::load(&app.paths).map(|m| catalog::active(&m)).unwrap_or_default();
+        let (profile, preset) = catalog::load(&model_paths(app)).map(|m| catalog::active(&m)).unwrap_or_default();
         let app2 = app.clone();
         tokio::spawn(async move {
             let a = app2.clone();
