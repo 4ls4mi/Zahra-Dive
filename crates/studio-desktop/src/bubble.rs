@@ -1299,8 +1299,19 @@ impl Bubble {
             if r["local"].as_bool() == Some(true) {
                 let port = r["port"].as_u64().unwrap_or(8080);
                 if !qwen_loaded(port).await {
+                    // On her own she has no local models: the Studio owns them, so a running Studio loads it.
+                    let mut base = std::env::var("STUDIO_BASE").unwrap_or_default();
+                    if r["studio_model"].as_bool() == Some(true) && std::env::var_os("ZAHRA_OWN").is_some() {
+                        if http().get("http://127.0.0.1:8765/").send().await.is_ok() {
+                            base = "http://127.0.0.1:8765".into();
+                        } else {
+                            on.store(false, Ordering::SeqCst);
+                            paint(State::Problem, "Your local model runs from Code Studio. Open the Studio, or pick \u{201C}Connect to Code Studio instead\u{201D} in my menu, and I\u{2019}ll load it.", true);
+                            return;
+                        }
+                    }
                     paint(State::Starting, "Starting your local Qwen\u{2026} (first load can take a minute)", false);
-                    let _ = http().post(format!("{}/api/model/load", std::env::var("STUDIO_BASE").unwrap_or_default())).json(&json!({"any_local": true})).send().await;
+                    let _ = http().post(format!("{base}/api/model/load")).json(&json!({"any_local": true})).send().await;
                     for _ in 0..240 {
                         if qwen_loaded(port).await || !on.load(Ordering::SeqCst) {
                             break;

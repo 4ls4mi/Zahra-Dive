@@ -704,7 +704,9 @@ async fn zahra_route(app: &Arc<App>, body: &Value) -> Value {
         let id = if ids.contains(&asked) { asked } else { ids[0].clone() };
         let label = clouds.iter().find(|m| m["id"].as_str() == Some(id.as_str())).and_then(|m| m["label"].as_str()).unwrap_or(&id).to_string();
         let model = id.trim_start_matches("fcc:").to_string();
-        return with(json!({"ok": true, "brain": "cloud", "local": false, "id": id, "model": model, "label": label}));
+        // the Studio's local model through FCC's llama.cpp provider: it has to be loaded before she asks it anything
+        let local = model.starts_with("llamacpp/") || model.starts_with("llamacpp~");
+        return with(json!({"ok": true, "brain": "cloud", "local": local, "port": 8080, "studio_model": local, "id": id, "model": model, "label": label}));
     }
     let exe = launch::claude_exe();
     if !exe.is_file() {

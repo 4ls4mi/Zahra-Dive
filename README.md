@@ -213,6 +213,8 @@ Both ask before risky steps such as sending messages or deleting files.
 2. Keep it running, then follow [Connect a model provider](#connect-a-model-provider) and choose **Ollama** or **LM Studio**.
 3. Everything, from your voice to the model, now stays on your PC. Bigger models are slower but make fewer mistakes; set **Speed** to **Careful** for hard tasks.
 
+Using ALSAMI AI Code Studio's local model (llama.cpp or Basalt)? Pick it under **Your models (through FCC)**. Zahra loads it through the Studio before her first request: connected to the Studio she loads it herself, and on her own she asks an open Studio to load it (or tells you to open it).
+
 ### Change the languages she hears
 
 Open the menu and pick **Hears**. Choose only the languages you speak: with fewer languages she understands faster and mixes them up less. She always answers in the language you used.
@@ -267,7 +269,7 @@ cargo build --release --workspace
 Installer:
 
 ```powershell
-iscc /DVersion=0.1.8 installer\zahra.iss
+iscc /DVersion=0.1.9 installer\zahra.iss
 ```
 
 The program is shared with ALSAMI AI Code Studio (`AlsamiStudio.exe`); `--deskdive` opens Zahra. The workspace has three crates:
