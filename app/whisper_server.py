@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from whisper_live import RATE, free_gpu_mb, load, local_model_in_use, send  # noqa: E402  (CUDA setup, GPU/CPU choice)
+from whisper_live import RATE, VAD, free_gpu_mb, load, local_model_in_use, send, spoken  # noqa: E402  (CUDA setup, GPU/CPU choice, speech filters)
 
 import numpy as np  # noqa: E402
 
@@ -98,8 +98,9 @@ def transcribe(audio: np.ndarray, language: str | None) -> str:
     with lock:
         language = pick_language(audio, language)
         segs, _ = model.transcribe(audio, language=language or None, beam_size=5 if gpu else 1,
-                                   without_timestamps=True, condition_on_previous_text=False, vad_filter=False)
-        return " ".join(s.text.strip() for s in segs).strip()
+                                   without_timestamps=True, condition_on_previous_text=False,
+                                   no_speech_threshold=0.6, log_prob_threshold=-1.0, **VAD)
+        return spoken(segs)   # music, silence and made-up sign-offs give ""
 
 
 class Handler(BaseHTTPRequestHandler):

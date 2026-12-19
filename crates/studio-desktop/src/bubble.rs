@@ -1550,6 +1550,7 @@ impl Bubble {
         let wgen = self.wgen.fetch_add(1, Ordering::SeqCst) + 1;
         let (out, err) = (child.stdout.take(), child.stderr.take());
         let input = child.stdin.take();
+        let my_pid = child.id();
         if let Ok(mut p) = self.procs.lock() {
             p.claude = Some(child);
             p.claude_in = input;
@@ -1617,7 +1618,26 @@ impl Bubble {
             if let Some(t) = t_err {
                 let _ = t.join();
             }
-            let code = procs.lock().ok().and_then(|mut p| p.claude.as_mut().and_then(|c| c.wait().ok()).map(|s| s.code().unwrap_or(-1))).unwrap_or(-1);
+            // Its own process only, and never wait while holding the lock: a newer turn may already be in the
+            // slot, and the window needs that lock to start, pause or stop turns (holding it froze the window).
+            let mut code = -1;
+            for _ in 0..200 {
+                let Ok(mut p) = procs.lock() else { break };
+                match p.claude.as_mut() {
+                    Some(c) if c.id() == my_pid => match c.try_wait() {
+                        Ok(Some(st)) => {
+                            code = st.code().unwrap_or(-1);
+                            p.claude = None;
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(_) => break,
+                    },
+                    _ => break, // replaced or stopped by the window
+                }
+                drop(p);
+                std::thread::sleep(Duration::from_millis(50));
+            }
             let last_err = last_err.lock().expect("lock").clone();
             let _ = tx.send(Msg::ClaudeEnd { wgen, failure, said, code, last_err });
             ctx.request_repaint();

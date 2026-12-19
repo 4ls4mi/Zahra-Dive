@@ -5,6 +5,9 @@
 //! capture keeps every move and click for itself. Twice a second this watcher checks both:
 //! - a confinement by a program the Studio started (its browsers, Node scripts and tools, all under the
 //!   Studio folder) is released at once;
+//! - a fence that keeps the cursor off the taskbar (exactly the work area) for over 2 s with no mouse
+//!   button down is released too, whoever set it: the owner's cursor got stuck that way again and again
+//!   with every kind of window in front. A window move or resize (button held) keeps its fence;
 //! - any other confinement, and a mouse capture held with no button down, is only written to
 //!   `app-data\cursor-watch.log` with the program and window, so the real cause can be named. Games and
 //!   other programs the owner runs keep their own cursor rules.
@@ -26,13 +29,17 @@ fn watch(root: PathBuf) {
     let mut last_clip: Option<String> = None;
     let mut capture_since: Option<(isize, Instant)> = None;
     let mut capture_logged = 0isize;
+    let mut fenced_since: Option<Instant> = None;
     loop {
         std::thread::sleep(Duration::from_millis(500));
         // 1. A confined cursor.
         match clipped() {
             Some(r) => {
                 let (pid, exe, title) = owner(unsafe { GetForegroundWindow() });
-                let ours = studio_owned(&exe, &root);
+                let fence = is_work_area(&r) && !button_down();
+                let stale = fence && fenced_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2);
+                if !fence { fenced_since = None; }
+                let ours = studio_owned(&exe, &root) || stale;
                 let key = format!("{pid}|{}x{}", r.right - r.left, r.bottom - r.top);
                 if ours {
                     let _ = unsafe { ClipCursor(None) };
@@ -43,7 +50,7 @@ fn watch(root: PathBuf) {
                     last_clip = Some(key);
                 }
             }
-            None => last_clip = None,
+            None => { last_clip = None; fenced_since = None; }
         }
         // 2. A mouse capture that outlives every pressed button (a window keeping all mouse input).
         let held = held_capture();
@@ -90,8 +97,22 @@ fn held_capture() -> Option<isize> {
         if info.hwndCapture.0.is_null() || info.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0 | GUI_INMOVESIZE.0 | GUI_SYSTEMMENUMODE.0) != 0 {
             return None;
         }
-        let down = [0x01, 0x02, 0x04, 0x05, 0x06].iter().any(|&vk| GetAsyncKeyState(vk) as u16 & 0x8000 != 0);
-        (!down).then_some(info.hwndCapture.0 as isize)
+        (!button_down()).then_some(info.hwndCapture.0 as isize)
+    }
+}
+
+fn button_down() -> bool {
+    [0x01, 0x02, 0x04, 0x05, 0x06].iter().any(|&vk| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0)
+}
+
+/// The clip is exactly the work area of the monitor it sits on (the screen without the taskbar).
+fn is_work_area(r: &RECT) -> bool {
+    unsafe {
+        let m = windows::Win32::Graphics::Gdi::MonitorFromRect(r, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST);
+        let mut info = windows::Win32::Graphics::Gdi::MONITORINFO { cbSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::MONITORINFO>() as u32, ..Default::default() };
+        windows::Win32::Graphics::Gdi::GetMonitorInfoW(m, &mut info).as_bool()
+            && info.rcWork != info.rcMonitor
+            && (r.left, r.top, r.right, r.bottom) == (info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom)
     }
 }
 

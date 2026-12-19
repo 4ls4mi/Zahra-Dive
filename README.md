@@ -37,7 +37,7 @@ Everything she shows follows your language too, including the label under the bu
 
 <p align="center"><img src="docs/media/pill-en-ar.png" alt="The label under the bubble in English (Clicking Save) and in Arabic" width="720"></p>
 
-Speech recognition is Whisper large-v3-turbo running **on your own PC**, on your graphics card if you have one. Your voice is not uploaded. She shows "Heard: …" the moment you start talking. Speech stays on the graphics card (many times faster) unless a local chat model is actually running there; then it moves to the processor so the model keeps its speed, and back again when the model stops.
+Speech recognition is Whisper large-v3-turbo running **on your own PC**, on your graphics card if you have one. Your voice is not uploaded. She shows "Heard: …" the moment you start talking. Speech stays on the graphics card (many times faster) unless a local chat model is actually running there; then it moves to the processor so the model keeps its speed, and back again when the model stops. Music, noise and silence are filtered out before she reads anything, so the stock phrases speech models make up from them ("thanks for watching", «شكرا للمشاهدة») never reach her as a request.
 
 The bubble shows what she is doing at a glance: it ripples while she listens, and its label says each step while she works, in your language.
 
@@ -267,7 +267,7 @@ cargo build --release --workspace
 Installer:
 
 ```powershell
-iscc /DVersion=0.1.7 installer\zahra.iss
+iscc /DVersion=0.1.8 installer\zahra.iss
 ```
 
 The program is shared with ALSAMI AI Code Studio (`AlsamiStudio.exe`); `--deskdive` opens Zahra. The workspace has three crates:

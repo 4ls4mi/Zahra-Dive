@@ -37,6 +37,56 @@ from faster_whisper import WhisperModel  # noqa: E402
 RATE = 16000
 out_lock = threading.Lock()
 
+# What Whisper "hears" in silence, music or noise: subtitle credits and sign-offs from its training videos.
+# Text made only of these is dropped, so they never reach the orb as a request.
+GHOST_PHRASES = [
+    "شكرا لكم", "شكرا لك", "شكرا للمشاهدة", "شكرا على المشاهدة", "شكرا لمشاهدتكم", "شكرا", "موسيقى", "موسيقي",
+    "اشتركوا في القناة", "اشترك في القناة", "لا تنسوا الاشتراك في القناة", "ترجمة نانسي قنقر", "نانسي قنقر",
+    "السلام عليكم ورحمة الله وبركاته", "تصبحون على خير", "مع السلامة", "الى اللقاء", "إلى اللقاء",
+    "thank you", "thanks", "thank you for watching", "thanks for watching", "thank you so much for watching",
+    "please subscribe", "subscribe to my channel", "like and subscribe", "bye", "bye bye", "you",
+    "music", "applause", "silence", "subtitles by the amara org community", "amaraorg",
+]
+
+
+def _norm(t: str) -> str:
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFKC", t).lower()
+    t = re.sub(r"[\u064b-\u065f\u0670\u0640]", "", t)          # Arabic marks and tatweel
+    t = t.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ى", "ي").replace("ة", "ه")
+    t = re.sub(r"[\[\]()♪♫*.,!?؟،:;\"'…\-]+", " ", t)
+    return " ".join(t.split())
+
+
+_GHOSTS = sorted({_norm(p) for p in GHOST_PHRASES}, key=len, reverse=True)
+
+
+def clean(text: str) -> str:
+    """The text, or "" when it is only phrases Whisper makes up from silence or music."""
+    rest = _norm(text)
+    if not rest:
+        return ""
+    for g in _GHOSTS:
+        rest = (" " + rest + " ").replace(" " + g + " ", " ").strip()
+    return text.strip() if rest else ""
+
+
+def spoken(segs) -> str:
+    """Join the segments that are really speech: Whisper marks the made-up ones as likely silence."""
+    out = []
+    for s in segs:
+        if getattr(s, "no_speech_prob", 0.0) > 0.6 and getattr(s, "avg_logprob", 0.0) < -0.5:
+            continue
+        if getattr(s, "avg_logprob", 0.0) < -1.2:
+            continue
+        out.append(s.text.strip())
+    return clean(" ".join(out).strip())
+
+
+# Silero voice detection (shipped with faster-whisper) cuts music, noise and silence out before reading
+VAD = dict(vad_filter=True, vad_parameters=dict(threshold=0.5, min_speech_duration_ms=200, min_silence_duration_ms=300, speech_pad_ms=200))
+
 
 def send(kind: str, text: str = "") -> None:
     with out_lock:
@@ -122,10 +172,8 @@ def main() -> None:
         if len(audio) < RATE // 4:
             return ""
         segs, info = model.transcribe(audio, language=pick_language(model, audio, lang[0]), beam_size=5 if gpu else 1, without_timestamps=True,
-                                      condition_on_previous_text=False, vad_filter=False,
-                                      no_speech_threshold=0.6, log_prob_threshold=-1.0)
-        text = " ".join(s.text.strip() for s in segs).strip()
-        return text
+                                      condition_on_previous_text=False, no_speech_threshold=0.6, log_prob_threshold=-1.0, **VAD)
+        return spoken(segs)
 
     def level(pcm: bytes) -> float:
         a = np.frombuffer(pcm, np.int16).astype(np.float32)
@@ -227,7 +275,7 @@ def server_text(pcm: bytes, lang: str | None) -> str:
     req = urllib.request.Request(SERVER + "/audio/transcriptions", data=b"".join(parts), headers={"Content-Type": f"multipart/form-data; boundary={b}"})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
-            return str(json.loads(r.read()).get("text", "")).strip()
+            return clean(str(json.loads(r.read()).get("text", "")))
     except Exception as e:
         send("log", f"speech server: {e}")
         return ""

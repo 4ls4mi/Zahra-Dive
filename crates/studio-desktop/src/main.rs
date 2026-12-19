@@ -2412,6 +2412,11 @@ fn main() -> eframe::Result {
         std::process::exit(mcphost::relay(port, &token));
     }
     let demo = demo_mode();
+    // Frees the owner's cursor if a program the Studio started confines it, and logs what else does.
+    // Zahra (--deskdive) uses the PC too, so she runs the same guard.
+    if !demo && let Some(p) = studio_core::Paths::discover() {
+        cursorwatch::start(p.root);
+    }
     if std::env::args().any(|a| a == "--deskdive") {
         let root = studio_core::Paths::discover().map(|p| p.root).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         // opened on her own (not from the Studio): connect to the Studio's engine, run her own, or ask
@@ -2428,10 +2433,6 @@ fn main() -> eframe::Result {
             }
         }
         return bubble::run(root, port);
-    }
-    // Frees the owner's cursor if a program the Studio started confines it, and logs what else does.
-    if !demo && let Some(p) = studio_core::Paths::discover() {
-        cursorwatch::start(p.root);
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ALSAMI AI Code Studio")
